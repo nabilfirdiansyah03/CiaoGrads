@@ -1,0 +1,393 @@
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { QRCodeSVG } from "qrcode.react";
+import {
+  Camera, MapPin, Calendar, Clock, CheckCircle2, AlertTriangle,
+  Loader2, Plus, Minus, QrCode, X, Sparkles
+} from "lucide-react";
+import { supabase, formatRupiah } from "../lib/supabase";
+
+export default function BookingForm() {
+  const navigate = useNavigate();
+  const [configs, setConfigs] = useState([]);
+  const [loadingConfig, setLoadingConfig] = useState(true);
+  const [tier, setTier] = useState("package_owner"); // package_owner | package_team
+
+  const [form, setForm] = useState({
+    email: "", namaLengkap: "", noTelp: "", instagram: "",
+    universitas: "", igMuaKebaya: "", namaLokasi: "", linkGmaps: "",
+    tanggalFoto: "", waktuFoto: "08:00"
+  });
+  const [selectedPkgId, setSelectedPkgId] = useState("");
+  const [addonQty, setAddonQty] = useState({});
+
+  // Kalkulasi Lokasi (Allogio + TMII)
+  const [locCalc, setLocCalc] = useState({
+    checked: false, loading: false, error: "",
+    lat: null, lng: null, distanceKm: 0, transportFee: 0, isTmii: false, ticketFee: 0
+  });
+
+  // Modal & Error State
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [qrisModal, setQrisModal] = useState(null);
+
+  useEffect(() => {
+    supabase.from("pricing_config").select("*").eq("is_active", true).order("sort_order")
+      .then(({ data }) => {
+        setConfigs(data || []);
+        const firstOwn = (data || []).find((c) => c.category === "package_owner");
+        if (firstOwn) setSelectedPkgId(firstOwn.id);
+        setLoadingConfig(false);
+      });
+  }, []);
+
+  const packages = configs.filter((c) => c.category === tier);
+  const addons = configs.filter((c) =>
+    c.category === (tier === "package_owner" ? "addon_owner" : "addon_team") ||
+    c.category === "addon_general"
+  );
+  const selectedPkg = configs.find((c) => c.id === selectedPkgId);
+
+  const handleTierSwitch = (newTier) => {
+    setTier(newTier);
+    const first = configs.find((c) => c.category === newTier);
+    setSelectedPkgId(first?.id || "");
+    setAddonQty({});
+    setLocCalc((prev) => ({ ...prev, checked: false, transportFee: 0, distanceKm: 0 }));
+  };
+
+  const toggleAddon = (cfg, delta = 0) => {
+    setAddonQty((prev) => {
+      const curr = prev[cfg.id] || 0;
+      if (cfg.unit === "flat") {
+        const next = { ...prev };
+        if (curr > 0) delete next[cfg.id];
+        else next[cfg.id] = 1;
+        return next;
+      }
+      const nextVal = Math.max(0, curr + delta);
+      const next = { ...prev };
+      if (nextVal === 0) delete next[cfg.id];
+      else next[cfg.id] = nextVal;
+      return next;
+    });
+  };
+
+  const handleCalculateLocation = async () => {
+    if (!form.linkGmaps || !form.tanggalFoto) {
+      setErrorMsg("Isi Link Google Maps dan Tanggal Foto terlebih dahulu untuk menghitung ongkir & tiket.");
+      return;
+    }
+    setErrorMsg("");
+    setLocCalc((p) => ({ ...p, loading: true, error: "" }));
+    try {
+      const res = await fetch("/api/calculate-location", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          linkGmaps: form.linkGmaps,
+          tanggalFoto: form.tanggalFoto,
+          isByOwner: tier === "package_owner"
+        })
+      }).then((r) => r.json());
+
+      if (res.error) throw new Error(res.error);
+      setLocCalc({ checked: true, loading: false, error: "", ...res });
+    } catch (err) {
+      setLocCalc((p) => ({ ...p, loading: false, checked: false, error: err.message }));
+    }
+  };
+
+  // Hitung Total Real-time
+  const hargaPaket = selectedPkg?.price || 0;
+  const hargaAddon = Object.entries(addonQty).reduce((sum, [id, qty]) => {
+    const cfg = configs.find((c) => c.id === id);
+    return sum + (cfg ? cfg.price * qty : 0);
+  }, 0);
+  const totalDurasi = (selectedPkg?.duration_minutes || 60) + Object.entries(addonQty).reduce((sum, [id, qty]) => {
+    const cfg = configs.find((c) => c.id === id);
+    return sum + (cfg ? cfg.duration_minutes * qty : 0);
+  }, 0);
+  const totalHarga = hargaPaket + hargaAddon + locCalc.transportFee + locCalc.ticketFee;
+  const dpAmount = Math.ceil(totalHarga / 2);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!locCalc.checked) {
+      setErrorMsg("Klik tombol 'Hitung Jarak & Biaya Lokasi' terlebih dahulu sebelum lanjut bayar.");
+      return;
+    }
+    setSubmitting(true);
+    setErrorMsg("");
+    try {
+      const selectedAddons = Object.entries(addonQty).map(([id, qty]) => ({ id, qty }));
+      const res = await fetch("/api/create-booking", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...form,
+          packageId: selectedPkgId,
+          selectedAddons,
+          lat: locCalc.lat,
+          lng: locCalc.lng,
+          distanceKm: locCalc.distanceKm,
+          transportFee: locCalc.transportFee,
+          isTmii: locCalc.isTmii,
+          ticketFee: locCalc.ticketFee
+        })
+      }).then((r) => r.json());
+
+      if (res.error) throw new Error(res.error);
+      setQrisModal(res);
+    } catch (err) {
+      setErrorMsg(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Polling status pembayaran QRIS tiap 4 detik
+  useEffect(() => {
+    if (!qrisModal?.bookingCode) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/get-booking?code=${qrisModal.bookingCode}`).then((r) => r.json());
+        if (res.booking && res.booking.payment_status !== "UNPAID") {
+          clearInterval(timer);
+          navigate(`/track/${qrisModal.bookingCode}`);
+        }
+      } catch {}
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [qrisModal, navigate]);
+
+  if (loadingConfig) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-neutral-950 text-yellow-400">
+        <Loader2 className="w-8 h-8 animate-spin" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-neutral-50 pb-32">
+      {/* Header */}
+      <header className="bg-neutral-950 text-white py-8 px-4 border-b-4 border-yellow-400">
+        <div className="max-w-3xl mx-auto flex items-center justify-between">
+          <div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-widest bg-yellow-400 text-neutral-950 px-2.5 py-1 rounded">
+              <Camera className="w-3.5 h-3.5" /> Booking Form 2027
+            </span>
+            <h1 className="text-2xl sm:text-3xl font-extrabold mt-2 tracking-tight">CIAOGRADS.</h1>
+            <p className="text-neutral-400 text-sm mt-1">Booking sesi foto wisuda cepat dengan pembayaran DP 50% QRIS otomatis.</p>
+          </div>
+        </div>
+      </header>
+
+      <form onSubmit={handleSubmit} className="max-w-3xl mx-auto px-4 mt-6 space-y-6">
+        {errorMsg && (
+          <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl flex items-start gap-2.5 text-sm">
+            <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {/* Section 1: Data Klien */}
+        <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-neutral-200 space-y-4">
+          <h2 className="font-bold text-lg flex items-center gap-2">
+            <span className="w-6 h-6 rounded-full bg-neutral-950 text-yellow-400 text-xs flex items-center justify-center font-bold">1</span>
+            Data Diri & Wisuda
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <input required type="text" placeholder="Nama Lengkap *" value={form.namaLengkap}
+              onChange={(e) => setForm({ ...form, namaLengkap: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 focus:border-neutral-950 focus:outline-none text-sm" />
+            <input required type="email" placeholder="Email Aktif (untuk Invoice) *" value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 focus:border-neutral-950 focus:outline-none text-sm" />
+            <input required type="tel" placeholder="Nomor WhatsApp (08xxx) *" value={form.noTelp}
+              onChange={(e) => setForm({ ...form, noTelp: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 focus:border-neutral-950 focus:outline-none text-sm" />
+            <input type="text" placeholder="Username Instagram (@kamu)" value={form.instagram}
+              onChange={(e) => setForm({ ...form, instagram: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 focus:border-neutral-950 focus:outline-none text-sm" />
+            <input required type="text" placeholder="Universitas *" value={form.universitas}
+              onChange={(e) => setForm({ ...form, universitas: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 focus:border-neutral-950 focus:outline-none text-sm" />
+            <input type="text" placeholder="IG MUA & Kebaya (opsional)" value={form.igMuaKebaya}
+              onChange={(e) => setForm({ ...form, igMuaKebaya: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 focus:border-neutral-950 focus:outline-none text-sm" />
+          </div>
+        </section>
+
+        {/* Section 2: Pilih Paket */}
+        <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-neutral-200 space-y-4">
+          <h2 className="font-bold text-lg flex items-center gap-2">
+            <span className="w-6 h-6 rounded-full bg-neutral-950 text-yellow-400 text-xs flex items-center justify-center font-bold">2</span>
+            Pilih Kategori & Paket
+          </h2>
+
+          <div className="grid grid-cols-2 gap-2 p-1 bg-neutral-100 rounded-xl">
+            <button type="button" onClick={() => handleTierSwitch("package_owner")}
+              className={`py-2.5 rounded-lg text-sm font-bold transition ${tier === "package_owner" ? "bg-neutral-950 text-yellow-400 shadow" : "text-neutral-600"}`}>
+              By Owner
+            </button>
+            <button type="button" onClick={() => handleTierSwitch("package_team")}
+              className={`py-2.5 rounded-lg text-sm font-bold transition ${tier === "package_team" ? "bg-neutral-950 text-yellow-400 shadow" : "text-neutral-600"}`}>
+              By Team
+            </button>
+          </div>
+
+          {tier === "package_owner" && (
+            <div className="bg-yellow-50 border border-yellow-300 text-neutral-900 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-yellow-600 shrink-0" />
+              <span>Untuk paket <b>By Owner</b>, mohon pastikan ketersediaan jadwal owner via WA terlebih dahulu. Biaya transport dihitung otomatis dari Allogio.</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3">
+            {packages.map((pkg) => {
+              const active = selectedPkgId === pkg.id;
+              return (
+                <button key={pkg.id} type="button" onClick={() => setSelectedPkgId(pkg.id)}
+                  className={`text-left p-4 rounded-xl border-2 transition ${active ? "border-neutral-950 bg-yellow-50/60" : "border-neutral-200 hover:border-neutral-400"}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-bold text-neutral-950">{pkg.name}</p>
+                      <p className="text-xs text-neutral-600 mt-1">{pkg.description}</p>
+                    </div>
+                    <span className="font-extrabold text-neutral-950 whitespace-nowrap">{formatRupiah(pkg.price)}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Add-ons */}
+          <div className="pt-2">
+            <p className="font-bold text-sm mb-2.5">Tambahan / Add-on (Opsional)</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {addons.map((a) => {
+                const qty = addonQty[a.id] || 0;
+                return (
+                  <div key={a.id} className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${qty > 0 ? "border-neutral-950 bg-yellow-50/40" : "border-neutral-200"}`}>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-neutral-900 truncate">{a.name}</p>
+                      <p className="text-xs text-neutral-500">{formatRupiah(a.price)}{a.unit !== "flat" ? ` / ${a.unit.replace("per_", "")}` : ""}</p>
+                    </div>
+                    {a.unit === "flat" ? (
+                      <button type="button" onClick={() => toggleAddon(a)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${qty > 0 ? "bg-neutral-950 text-yellow-400" : "bg-neutral-100 text-neutral-700"}`}>
+                        {qty > 0 ? "Dipilih" : "Tambah"}
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button type="button" onClick={() => toggleAddon(a, -1)} className="w-7 h-7 rounded-lg bg-neutral-100 flex items-center justify-center"><Minus className="w-3.5 h-3.5" /></button>
+                        <span className="text-xs font-bold w-5 text-center">{qty}</span>
+                        <button type="button" onClick={() => toggleAddon(a, 1)} className="w-7 h-7 rounded-lg bg-neutral-950 text-yellow-400 flex items-center justify-center"><Plus className="w-3.5 h-3.5" /></button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* Section 3: Jadwal & Lokasi */}
+        <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-neutral-200 space-y-4">
+          <h2 className="font-bold text-lg flex items-center gap-2">
+            <span className="w-6 h-6 rounded-full bg-neutral-950 text-yellow-400 text-xs flex items-center justify-center font-bold">3</span>
+            Jadwal & Lokasi Sesi
+          </h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs font-semibold text-neutral-600 flex items-center gap-1 mb-1"><Calendar className="w-3.5 h-3.5" /> Tanggal Foto *</label>
+              <input required type="date" value={form.tanggalFoto}
+                onChange={(e) => { setForm({ ...form, tanggalFoto: e.target.value }); setLocCalc((p) => ({ ...p, checked: false })); }}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-neutral-600 flex items-center gap-1 mb-1"><Clock className="w-3.5 h-3.5" /> Jam Mulai * ({totalDurasi} menit)</label>
+              <input required type="time" value={form.waktuFoto}
+                onChange={(e) => setForm({ ...form, waktuFoto: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
+            </div>
+            <input required type="text" placeholder="Nama Lokasi / Gedung (misal: UMN / TMII) *" value={form.namaLokasi}
+              onChange={(e) => setForm({ ...form, namaLokasi: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
+            <input required type="url" placeholder="Link Google Maps Lokasi *" value={form.linkGmaps}
+              onChange={(e) => { setForm({ ...form, linkGmaps: e.target.value }); setLocCalc((p) => ({ ...p, checked: false })); }}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
+          </div>
+
+          <button type="button" onClick={handleCalculateLocation} disabled={locCalc.loading}
+            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-neutral-950 text-yellow-400 font-bold text-sm flex items-center justify-center gap-2 hover:bg-neutral-800">
+            {locCalc.loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MapPin className="w-4 h-4" />}
+            Hitung Jarak & Biaya Lokasi
+          </button>
+
+          {locCalc.error && <p className="text-xs text-red-600">{locCalc.error}</p>}
+
+          {locCalc.checked && (
+            <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-3.5 text-xs space-y-1.5">
+              <p className="font-bold text-green-700 flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4" /> Lokasi berhasil diverifikasi</p>
+              {tier === "package_owner" && (
+                <p>Jarak dari Allogio: <b>{locCalc.distanceKm} km</b> → Transport Fee: <b>{formatRupiah(locCalc.transportFee)}</b></p>
+              )}
+              {locCalc.isTmii && (
+                <p>Area TMII terdeteksi → Tiket Masuk TMII: <b>{formatRupiah(locCalc.ticketFee)}</b></p>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Sticky Bottom Checkout Bar */}
+        <div className="fixed bottom-0 left-0 right-0 bg-neutral-950 text-white border-t-2 border-yellow-400 px-4 py-3.5 z-40">
+          <div className="max-w-3xl mx-auto flex items-center justify-between gap-4">
+            <div>
+              <p className="text-[11px] text-neutral-400">Total {formatRupiah(totalHarga)} • Bayar DP 50%</p>
+              <p className="text-lg sm:text-xl font-extrabold text-yellow-400">{formatRupiah(dpAmount)}</p>
+            </div>
+            <button type="submit" disabled={submitting}
+              className="px-5 py-3 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-sm hover:bg-yellow-300 flex items-center gap-2 disabled:opacity-50">
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <QrCode className="w-4 h-4" />}
+              Bayar DP via QRIS
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* Custom Modal QRIS */}
+      {qrisModal && (
+        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 text-center space-y-4 relative">
+            <button onClick={() => setQrisModal(null)} className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-900">
+              <X className="w-5 h-5" />
+            </button>
+            <div className="inline-flex items-center gap-1.5 bg-yellow-400 text-neutral-950 text-xs font-extrabold px-3 py-1 rounded-full">
+              QRIS OTOMATIS • DP 50%
+            </div>
+            <h3 className="font-extrabold text-xl">{formatRupiah(qrisModal.dpAmount)}</h3>
+            <p className="text-xs text-neutral-500">Kode Booking: <b>{qrisModal.bookingCode}</b></p>
+
+            <div className="bg-neutral-50 p-4 rounded-xl border border-neutral-200 flex justify-center">
+              {qrisModal.qrisUrl ? (
+                <img src={qrisModal.qrisUrl} alt="QRIS Payment" className="w-56 h-56 object-contain" />
+              ) : (
+                <QRCodeSVG value={qrisModal.qrisString || ""} size={220} />
+              )}
+            </div>
+
+            <div className="flex items-center justify-center gap-2 text-xs text-neutral-600">
+              <Loader2 className="w-4 h-4 animate-spin text-yellow-500" />
+              Menunggu pembayaran... otomatis berpindah setelah lunas.
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
