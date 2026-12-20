@@ -110,6 +110,7 @@ export default async function handler(req, res) {
       .single();
 
     // 5. Panggil Google Apps Script (GDrive, GCal, Email Invoice, Backup Sheet)
+   // 5. Panggil Google Apps Script (GDrive, GCal, Email Invoice, Backup Sheet)
     if (process.env.GAS_WEBAPP_URL) {
       try {
         const gasAction = payment.payment_type === "PELUNASAN" ? "ON_PELUNASAN_PAID" : "ON_DP_PAID";
@@ -124,13 +125,23 @@ export default async function handler(req, res) {
           })
         }).then((r) => r.json());
 
-        // Simpan ID/URL GDrive & GCal jika baru dibuat oleh GAS
-        if (gasRes?.ok && (gasRes.gdriveFolderId || gasRes.gdriveFolderUrl || gasRes.gcalEventId)) {
-          const patch = {};
-          if (gasRes.gdriveFolderId) patch.gdrive_folder_id = gasRes.gdriveFolderId;
-          if (gasRes.gdriveFolderUrl) patch.gdrive_folder_url = gasRes.gdriveFolderUrl;
-          if (gasRes.gcalEventId) patch.gcal_event_id = gasRes.gcalEventId;
+        console.log("GAS Response:", JSON.stringify(gasRes));
 
+        // Tangkap format camelCase, snake_case, maupun yang dibungkus dalam .data
+        const payload = gasRes?.data || gasRes || {};
+        const folderId =
+          payload.gdrive_folder_id || payload.gdriveFolderId || payload.folder_id || payload.folderId;
+        const folderUrl =
+          payload.gdrive_folder_url || payload.gdriveFolderUrl || payload.folder_url || payload.folderUrl;
+        const eventId =
+          payload.gcal_event_id || payload.gcalEventId || payload.event_id || payload.eventId;
+
+        const patch = {};
+        if (folderId) patch.gdrive_folder_id = folderId;
+        if (folderUrl) patch.gdrive_folder_url = folderUrl;
+        if (eventId) patch.gcal_event_id = eventId;
+
+        if (Object.keys(patch).length > 0) {
           await supabase.from("bookings").update(patch).eq("id", booking.id);
         }
       } catch (gasErr) {
