@@ -1,64 +1,151 @@
-import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 
-const supabase = createClient(process.env.VITE_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+const supabase = createClient(
+  process.env.VITE_SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY
+);
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).end();
-  const notif = req.body;
 
-  // 1. Validasi Signature Midtrans (Wajib untuk keamanan)
-  const rawSig = `${notif.order_id}${notif.status_code}${notif.gross_amount}${process.env.MIDTRANS_SERVER_KEY}`;
-  const expectedSig = crypto.createHash("sha512").update(rawSig).digest("hex");
-  if (expectedSig !== notif.signature_key) {
-    return res.status(403).json({ error: "Invalid signature" });
-  }
+  try {
+    const { order_id } = req.body || {};
+    if (!order_id) {
+      return res.status(400).json({ error: "order_id tidak ditemukan" });
+    }
 
-  if (notif.transaction_status === "settlement" || notif.transaction_status === "capture") {
-    const { data: pay } = await supabase
+    // 1. Verifikasi langsung ke Midtrans Core API (bebas error mismatch signature Access Keys baru)
+    const statusBase =
+      process.env.MIDTRANS_IS_PRODUCTION === "true"
+        ? "https://api.midtrans.com/v2"
+        : "https://api.sandbox.midtrans.com/v2";
+
+    const auth = Buffer.from(process.env.MIDTRANS_SERVER_KEY + ":").toString("base64");
+    const verifyRes = await fetch(`${statusBase}/${order_id}/status`, {
+      headers: {
+        Authorization: `Basic ${auth}`,
+        Accept: "application/json"
+      }
+    }).then((r) => r.json());
+
+    if (verifyRes.status_code !== "200" && verifyRes.status_code !== "201") {
+      return res.status(403).json({ error: "Transaksi tidak valid di Midtrans", detail: verifyRes });
+    }
+
+    const transaction_status = verifyRes.transaction_status;
+    const fraud_status = verifyRes.fraud_status;
+
+    // Jika status masih pending, langsung balas 200 agar Midtrans tidak retry terus
+    if (transaction_status === "pending") {
+      return res.status(200).json({ ok: true, status: "pending" });
+    }
+
+    // 2. Ambil data payment dari Supabase
+    const { data: payment, error: payErr } = await supabase
       .from("payments")
-      .select("*, bookings(*)")
-      .eq("order_id", notif.order_id)
+      .select("*")
+      .eq("order_id", order_id)
       .single();
 
-    if (!pay || pay.status === "SETTLEMENT") return res.status(200).json({ ok: true });
-
-    await supabase.from("payments").update({ status: "SETTLEMENT", paid_at: new Date().toISOString() }).eq("id", pay.id);
-
-    const b = pay.bookings;
-    const newPaid = b.paid_amount + pay.amount;
-    const isFull = newPaid >= b.total_harga;
-
-    await supabase.from("bookings").update({
-      paid_amount: newPaid,
-      payment_status: isFull ? "PAID_FULL" : "DP_PAID",
-      booking_status: b.booking_status === "PENDING_DP" ? "CONFIRMED" : b.booking_status
-    }).eq("id", b.id);
-
-    // 2. Panggil Google Apps Script di latar belakang
-    const updatedBooking = { ...b, paid_amount: newPaid };
-    if (pay.payment_type === "DP") {
-      const gasRes = await fetch(process.env.GAS_WEBAPP_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ secret: process.env.GAS_SECRET_KEY, action: "ON_DP_PAID", booking: updatedBooking })
-      }).then((r) => r.json());
-
-      if (gasRes.ok) {
-        await supabase.from("bookings").update({
-          gdrive_folder_id: gasRes.folderId,
-          gdrive_folder_url: gasRes.folderUrl,
-          gcal_event_id: gasRes.eventId
-        }).eq("id", b.id);
-      }
-    } else {
-      await fetch(process.env.GAS_WEBAPP_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ secret: process.env.GAS_SECRET_KEY, action: "SEND_FULL_PAID_EMAIL", booking: updatedBooking })
-      });
+    if (payErr || !payment) {
+      return res.status(404).json({ error: "Data payment tidak ditemukan di Supabase" });
     }
-  }
 
-  return res.status(200).json({ ok: true });
+    // 3. Jika pembayaran gagal / expired
+    if (["expire", "cancel", "deny"].includes(transaction_status)) {
+      await supabase
+        .from("payments")
+        .update({ status: transaction_status.toUpperCase() })
+        .eq("id", payment.id);
+
+      return res.status(200).json({ ok: true, status: transaction_status });
+    }
+
+    // 4. Jika pembayaran sukses (settlement / capture)
+    const isPaid =
+      transaction_status === "settlement" ||
+      (transaction_status === "capture" && fraud_status !== "challenge");
+
+    if (!isPaid) {
+      return res.status(200).json({ ok: true, status: transaction_status });
+    }
+
+    // Cegah double-proses jika Midtrans mengirim notifikasi ulang
+    if (payment.status === "PAID") {
+      return res.status(200).json({ ok: true, message: "Sudah diproses sebelumnya" });
+    }
+
+    // Update status payment
+    await supabase
+      .from("payments")
+      .update({ status: "PAID" })
+      .eq("id", payment.id);
+
+    // Ambil data booking terkait
+    const { data: booking, error: bookErr } = await supabase
+      .from("bookings")
+      .select("*")
+      .eq("id", payment.booking_id)
+      .single();
+
+    if (bookErr || !booking) {
+      return res.status(404).json({ error: "Data booking tidak ditemukan" });
+    }
+
+    const newPaidAmount = Number(booking.paid_amount || 0) + Number(payment.amount || 0);
+    const newPaymentStatus = newPaidAmount >= Number(booking.total_harga) ? "PAID_FULL" : "DP_PAID";
+    const newBookingStatus =
+      booking.booking_status === "PENDING_DP" ? "CONFIRMED" : booking.booking_status;
+
+    // Update Supabase lebih dulu agar polling di frontend langsung berhasil
+    const { data: updatedBooking } = await supabase
+      .from("bookings")
+      .update({
+        paid_amount: newPaidAmount,
+        payment_status: newPaymentStatus,
+        booking_status: newBookingStatus
+      })
+      .eq("id", booking.id)
+      .select()
+      .single();
+
+    // 5. Panggil Google Apps Script (GDrive, GCal, Email Invoice, Backup Sheet)
+    if (process.env.GAS_WEBAPP_URL) {
+      try {
+        const gasAction = payment.payment_type === "PELUNASAN" ? "ON_PELUNASAN_PAID" : "ON_DP_PAID";
+        const gasRes = await fetch(process.env.GAS_WEBAPP_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            secret: process.env.GAS_SECRET_KEY,
+            action: gasAction,
+            booking: updatedBooking || booking,
+            payment
+          })
+        }).then((r) => r.json());
+
+        // Simpan ID/URL GDrive & GCal jika baru dibuat oleh GAS
+        if (gasRes?.ok && (gasRes.gdriveFolderId || gasRes.gdriveFolderUrl || gasRes.gcalEventId)) {
+          const patch = {};
+          if (gasRes.gdriveFolderId) patch.gdrive_folder_id = gasRes.gdriveFolderId;
+          if (gasRes.gdriveFolderUrl) patch.gdrive_folder_url = gasRes.gdriveFolderUrl;
+          if (gasRes.gcalEventId) patch.gcal_event_id = gasRes.gcalEventId;
+
+          await supabase.from("bookings").update(patch).eq("id", booking.id);
+        }
+      } catch (gasErr) {
+        console.error("GAS Worker error:", gasErr.message);
+      }
+    }
+
+    return res.status(200).json({
+      ok: true,
+      order_id,
+      payment_status: newPaymentStatus,
+      booking_status: newBookingStatus
+    });
+  } catch (err) {
+    console.error("Webhook error:", err);
+    return res.status(500).json({ error: err.message });
+  }
 }
