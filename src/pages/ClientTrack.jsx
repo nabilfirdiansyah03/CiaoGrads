@@ -2,18 +2,31 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
 import {
-  CheckCircle2, Clock, Calendar, MapPin, CreditCard, RefreshCw,
-  ArrowUpCircle, Image as ImageIcon, Loader2, Lock, X, ExternalLink, AlertTriangle
+  CheckCircle2, Check, Clock, Calendar, MapPin, CreditCard, RefreshCw,
+  ArrowUpCircle, Image as ImageIcon, Loader2, Lock, X, XCircle, ExternalLink, AlertTriangle
 } from "lucide-react";
 import { supabase, formatRupiah } from "../lib/supabase";
 
 const STEPS = [
-  { key: "CONFIRMED", label: "DP Lunas" },
+  { key: "PENDING_DP", label: "Menunggu DP" },
+  { key: "CONFIRMED", label: "Terkonfirmasi" },
   { key: "SHOT_DONE", label: "Sesi Selesai" },
   { key: "PHOTO_READY", label: "Pilih Foto" },
-  { key: "PHOTO_SELECTED", label: "Editing" },
+  { key: "PHOTO_SELECTED", label: "Foto Dipilih" },
+  { key: "EDITING", label: "Editing" },
   { key: "COMPLETED", label: "Selesai" }
 ];
+
+const STATUS_LABELS = {
+  PENDING_DP: "Menunggu DP",
+  CONFIRMED: "Terkonfirmasi",
+  SHOT_DONE: "Sesi Selesai",
+  PHOTO_READY: "Foto Siap Dipilih",
+  PHOTO_SELECTED: "Foto Dipilih",
+  EDITING: "Proses Editing",
+  COMPLETED: "Selesai",
+  CANCELLED: "Dibatalkan"
+};
 
 export default function ClientTrack() {
   const { code } = useParams();
@@ -48,7 +61,10 @@ export default function ClientTrack() {
           linkGmaps: res.booking.link_gmaps
         });
       }
-      const { data: pkgs } = await supabase.from("pricing_config").select("*").in("category", ["package_owner", "package_team"]);
+      const { data: pkgs } = await supabase
+        .from("pricing_config")
+        .select("*")
+        .in("category", ["package_owner", "package_team"]);
       setPackages(pkgs || []);
     } finally {
       setLoading(false);
@@ -72,13 +88,34 @@ export default function ClientTrack() {
     return () => clearInterval(t);
   }, [qrisModal, code]);
 
-  if (loading) return <div className="min-h-screen flex items-center justify-center bg-neutral-950 text-yellow-400"><Loader2 className="w-8 h-8 animate-spin" /></div>;
-  if (!booking) return <div className="min-h-screen flex items-center justify-center p-6 text-center"><p className="font-bold">Data booking <b>{code}</b> tidak ditemukan.</p></div>;
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-neutral-950 text-yellow-400">
+        <Loader2 className="w-8 h-8 animate-spin" />
+      </div>
+    );
+  }
+  if (!booking) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 text-center">
+        <p className="font-bold">Data booking <b>{code}</b> tidak ditemukan.</p>
+      </div>
+    );
+  }
 
+  const isCancelled = booking.booking_status === "CANCELLED";
   const sisaBayar = Math.max(0, booking.total_harga - booking.paid_amount);
   const diffDays = Math.ceil((new Date(booking.tanggal_foto) - new Date()) / 86400000);
   const canEdit = diffDays >= 3 && !["COMPLETED", "CANCELLED"].includes(booking.booking_status);
-  const isH2Warning = sisaBayar > 0 && diffDays <= 2;
+  const isH2Warning = !isCancelled && sisaBayar > 0 && diffDays <= 2;
+
+  const paymentBadge = isCancelled
+    ? { label: "DIBATALKAN", cls: "bg-red-500 text-white" }
+    : booking.payment_status === "PAID_FULL"
+    ? { label: "LUNAS", cls: "bg-green-500 text-white" }
+    : booking.payment_status === "DP_PAID"
+    ? { label: "DP TERBAYAR", cls: "bg-yellow-400 text-neutral-950" }
+    : { label: "MENUNGGU DP", cls: "bg-neutral-700 text-white" };
 
   const handlePayPelunasan = async () => {
     setActionLoading(true);
@@ -101,7 +138,6 @@ export default function ClientTrack() {
     e.preventDefault();
     setActionLoading(true);
     try {
-      // Hitung ulang ongkir & TMII terlebih dahulu
       const locRes = await fetch("/api/calculate-location", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -195,14 +231,14 @@ export default function ClientTrack() {
   return (
     <div className="min-h-screen bg-neutral-50 pb-20">
       <header className="bg-neutral-950 text-white py-6 px-4 border-b-4 border-yellow-400">
-        <div className="max-w-3xl mx-auto flex items-center justify-between">
+        <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
           <div>
             <p className="text-xs font-bold text-yellow-400 tracking-wider">{booking.booking_code}</p>
             <h1 className="text-xl font-extrabold mt-0.5">{booking.nama_lengkap}</h1>
             <p className="text-xs text-neutral-400">{booking.universitas} • {booking.package_name}</p>
           </div>
-          <span className={`px-3 py-1 rounded-full text-xs font-extrabold ${booking.payment_status === "PAID_FULL" ? "bg-green-500 text-white" : "bg-yellow-400 text-neutral-950"}`}>
-            {booking.payment_status === "PAID_FULL" ? "LUNAS" : "DP TERBAYAR"}
+          <span className={`px-3 py-1 rounded-full text-xs font-extrabold shrink-0 ${paymentBadge.cls}`}>
+            {paymentBadge.label}
           </span>
         </div>
       </header>
@@ -215,21 +251,65 @@ export default function ClientTrack() {
           </div>
         )}
 
-        {/* Progress Bar */}
+        {/* Progress Bar (Sinkron 100% dengan Status Admin) */}
         <div className="bg-white rounded-2xl p-5 border border-neutral-200">
-          <div className="grid grid-cols-5 gap-1 text-center">
-            {STEPS.map((step, idx) => {
-              const done = currentStepIdx >= idx || booking.booking_status === "COMPLETED";
-              return (
-                <div key={step.key} className="flex flex-col items-center">
-                  <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${done ? "bg-neutral-950 text-yellow-400" : "bg-neutral-200 text-neutral-500"}`}>
-                    {idx + 1}
-                  </div>
-                  <span className={`text-[10px] sm:text-xs mt-1.5 font-semibold ${done ? "text-neutral-950" : "text-neutral-400"}`}>{step.label}</span>
+          {isCancelled ? (
+            <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-red-700">
+              <XCircle className="w-5 h-5 shrink-0" />
+              <div>
+                <p className="font-extrabold text-sm">Booking Dibatalkan</p>
+                <p className="text-xs text-red-600 mt-0.5">
+                  Pesanan ini telah dibatalkan. Silakan hubungi admin CiaoGrads jika ada pertanyaan.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-neutral-500">Progres Pesanan</span>
+                <span className="text-xs font-extrabold text-neutral-950 bg-yellow-100 px-2.5 py-0.5 rounded-full">
+                  {STATUS_LABELS[booking.booking_status] || booking.booking_status}
+                </span>
+              </div>
+              <div className="overflow-x-auto pb-1">
+                <div className="grid grid-cols-7 min-w-[540px] gap-1 text-center">
+                  {STEPS.map((step, idx) => {
+                    const isDone = currentStepIdx > idx || booking.booking_status === "COMPLETED";
+                    const isActive = currentStepIdx === idx && booking.booking_status !== "COMPLETED";
+                    const reached = isDone || isActive;
+
+                    return (
+                      <div key={step.key} className="relative flex flex-col items-center">
+                        {idx < STEPS.length - 1 && (
+                          <div
+                            className={`absolute left-1/2 top-3.5 h-0.5 w-full ${
+                              isDone ? "bg-neutral-950" : "bg-neutral-200"
+                            }`}
+                          />
+                        )}
+                        <div
+                          className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition ${
+                            reached
+                              ? "bg-neutral-950 text-yellow-400"
+                              : "bg-neutral-200 text-neutral-500"
+                          } ${isActive ? "ring-4 ring-yellow-300" : ""}`}
+                        >
+                          {isDone ? <Check className="w-3.5 h-3.5" /> : idx + 1}
+                        </div>
+                        <span
+                          className={`text-[10px] sm:text-xs mt-1.5 leading-tight font-semibold ${
+                            reached ? "text-neutral-950" : "text-neutral-400"
+                          }`}
+                        >
+                          {step.label}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Kartu Pembayaran & Pelunasan */}
@@ -241,17 +321,26 @@ export default function ClientTrack() {
                   <AlertTriangle className="w-4 h-4" /> Waktunya Pelunasan (H-2 Sesi Foto)
                 </p>
               )}
-              <p className="text-xs text-neutral-500">Total Tagihan: <b>{formatRupiah(booking.total_harga)}</b> • Sudah Dibayar: <b>{formatRupiah(booking.paid_amount)}</b></p>
+              <p className="text-xs text-neutral-500">
+                Total Tagihan: <b>{formatRupiah(booking.total_harga)}</b> • Sudah Dibayar: <b>{formatRupiah(booking.paid_amount)}</b>
+              </p>
               <p className="text-lg font-extrabold">
-                {sisaBayar > 0 ? `Sisa Pelunasan: ${formatRupiah(sisaBayar)}` : "Pembayaran Sudah Lunas"}
+                {isCancelled
+                  ? "Pesanan Dibatalkan"
+                  : sisaBayar > 0
+                  ? `Sisa Pelunasan: ${formatRupiah(sisaBayar)}`
+                  : "Pembayaran Sudah Lunas"}
               </p>
               {booking.reschedule_fee > 0 && (
                 <p className="text-xs text-neutral-600">Termasuk biaya reschedule: {formatRupiah(booking.reschedule_fee)}</p>
               )}
             </div>
-            {sisaBayar > 0 && (
-              <button onClick={handlePayPelunasan} disabled={actionLoading}
-                className="px-5 py-3 rounded-xl bg-neutral-950 text-yellow-400 font-extrabold text-sm hover:bg-neutral-800 flex items-center justify-center gap-2">
+            {!isCancelled && sisaBayar > 0 && (
+              <button
+                onClick={handlePayPelunasan}
+                disabled={actionLoading}
+                className="px-5 py-3 rounded-xl bg-neutral-950 text-yellow-400 font-extrabold text-sm hover:bg-neutral-800 flex items-center justify-center gap-2"
+              >
                 {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
                 Bayar Pelunasan QRIS
               </button>
@@ -268,20 +357,30 @@ export default function ClientTrack() {
           </div>
 
           <div className="flex flex-wrap gap-2.5 pt-2 border-t border-neutral-100">
-            <button disabled={!canEdit} onClick={() => setEditModal("reschedule")}
-              className="px-4 py-2 rounded-xl border border-neutral-950 text-xs font-bold flex items-center gap-1.5 hover:bg-neutral-100 disabled:opacity-40">
+            <button
+              disabled={!canEdit}
+              onClick={() => setEditModal("reschedule")}
+              className="px-4 py-2 rounded-xl border border-neutral-950 text-xs font-bold flex items-center gap-1.5 hover:bg-neutral-100 disabled:opacity-40"
+            >
               <RefreshCw className="w-3.5 h-3.5" /> Reschedule (+150K)
             </button>
-            <button disabled={!canEdit} onClick={() => setEditModal("upgrade")}
-              className="px-4 py-2 rounded-xl bg-yellow-400 text-neutral-950 text-xs font-bold flex items-center gap-1.5 hover:bg-yellow-300 disabled:opacity-40">
+            <button
+              disabled={!canEdit}
+              onClick={() => setEditModal("upgrade")}
+              className="px-4 py-2 rounded-xl bg-yellow-400 text-neutral-950 text-xs font-bold flex items-center gap-1.5 hover:bg-yellow-300 disabled:opacity-40"
+            >
               <ArrowUpCircle className="w-3.5 h-3.5" /> Upgrade Paket (Free Reschedule)
             </button>
             {!canEdit && <span className="text-[11px] text-neutral-400 self-center">Perubahan jadwal terkunci (maksimal H-3).</span>}
           </div>
 
           {booking.gdrive_folder_url && (
-            <a href={booking.gdrive_folder_url} target="_blank" rel="noreferrer"
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-green-600 text-white text-xs font-bold hover:bg-green-700">
+            <a
+              href={booking.gdrive_folder_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-green-600 text-white text-xs font-bold hover:bg-green-700"
+            >
               <ExternalLink className="w-4 h-4" /> Buka Google Drive Hasil Foto Final
             </a>
           )}
@@ -302,8 +401,11 @@ export default function ClientTrack() {
                   <Lock className="w-3.5 h-3.5" /> Pilihan Terkunci
                 </span>
               ) : (
-                <button disabled={selectedFiles.length === 0} onClick={() => setConfirmPhotoModal(true)}
-                  className="px-4 py-2 rounded-xl bg-neutral-950 text-yellow-400 text-xs font-extrabold disabled:opacity-40">
+                <button
+                  disabled={selectedFiles.length === 0}
+                  onClick={() => setConfirmPhotoModal(true)}
+                  className="px-4 py-2 rounded-xl bg-neutral-950 text-yellow-400 text-xs font-extrabold disabled:opacity-40"
+                >
                   Kirim {selectedFiles.length} Pilihan Foto
                 </button>
               )}
@@ -313,8 +415,11 @@ export default function ClientTrack() {
               {booking.photos.map((p) => {
                 const picked = selectedFiles.includes(p.name);
                 return (
-                  <div key={p.id} onClick={() => togglePhoto(p.name)}
-                    className={`relative rounded-xl overflow-hidden cursor-pointer border-2 transition select-none ${picked ? "border-yellow-400 ring-2 ring-yellow-400" : "border-neutral-200"}`}>
+                  <div
+                    key={p.id}
+                    onClick={() => togglePhoto(p.name)}
+                    className={`relative rounded-xl overflow-hidden cursor-pointer border-2 transition select-none ${picked ? "border-yellow-400 ring-2 ring-yellow-400" : "border-neutral-200"}`}
+                  >
                     <img
                       src={`https://drive.google.com/thumbnail?id=${p.id}&sz=w1000`}
                       alt={p.name}
@@ -322,7 +427,6 @@ export default function ClientTrack() {
                       draggable={false}
                       className="w-full aspect-[4/5] object-cover pointer-events-none"
                     />
-                    {/* Watermark tipis */}
                     <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                       <span className="text-white/25 font-extrabold text-sm -rotate-12 tracking-widest">CIAOGRADS</span>
                     </div>
