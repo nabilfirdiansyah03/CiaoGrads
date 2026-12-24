@@ -1,109 +1,173 @@
 import { createClient } from "@supabase/supabase-js";
 
-const supabase = createClient(process.env.VITE_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-
-async function createMidtransQris(orderId, grossAmount, customer) {
-  const baseUrl = process.env.MIDTRANS_IS_PRODUCTION === "true"
-    ? "https://api.midtrans.com/v2/charge"
-    : "https://api.sandbox.midtrans.com/v2/charge";
-
-  const auth = Buffer.from(process.env.MIDTRANS_SERVER_KEY + ":").toString("base64");
-  const resp = await fetch(baseUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Basic ${auth}` },
-    body: JSON.stringify({
-      payment_type: "qris",
-      transaction_details: { order_id: orderId, gross_amount: Math.round(grossAmount) },
-      customer_details: { first_name: customer.nama, email: customer.email, phone: customer.phone },
-      qris: { acquirer: "gopay" }
-    })
-  });
-  return resp.json();
-}
+const supabase = createClient(
+  process.env.VITE_SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY
+);
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).end();
-  const body = req.body;
 
   try {
-    // Validasi harga murni dari database (anti manipulasi frontend)
-    const { data: configs } = await supabase.from("pricing_config").select("*");
-    const pkg = configs.find((c) => c.id === body.packageId);
-    if (!pkg) return res.status(400).json({ error: "Paket tidak valid" });
+    const {
+      email,
+      namaLengkap,
+      noTelp,
+      instagram,
+      universitas,
+      igMuaKebaya,
+      namaLokasi,
+      linkGmaps,
+      tanggalFoto,
+      waktuFoto,
+      packageId,
+      selectedAddons = [],
+      transportFee = 0,
+      ticketFee = 0
+    } = req.body || {};
 
+    if (!email || !namaLengkap || !noTelp || !universitas || !tanggalFoto || !waktuFoto || !packageId) {
+      return res.status(400).json({ error: "Data booking wajib belum lengkap." });
+    }
+
+    // 1. Ambil paket & add-on resmi dari Supabase (anti manipulasi harga dari frontend)
+    const { data: configs, error: cfgErr } = await supabase
+      .from("pricing_config")
+      .select("*")
+      .eq("is_active", true);
+
+    if (cfgErr || !configs) {
+      throw new Error("Gagal memuat konfigurasi harga.");
+    }
+
+    const pkg = configs.find((c) => c.id === packageId);
+    if (!pkg) {
+      return res.status(404).json({ error: "Paket tidak ditemukan." });
+    }
+
+    const addonsResolved = [];
     let hargaAddon = 0;
-    let extraMenit = 0;
-    let has2Yr = false;
-    const validAddons = (body.selectedAddons || []).map((a) => {
-      const cfg = configs.find((c) => c.id === a.id);
-      if (!cfg) return null;
-      const qty = Math.max(1, Number(a.qty || 1));
-      hargaAddon += cfg.price * qty;
-      extraMenit += cfg.duration_minutes * qty;
-      if (cfg.id === "ag-gdrive2y") has2Yr = true;
-      return { id: cfg.id, name: cfg.name, price: cfg.price, qty, duration: cfg.duration_minutes };
-    }).filter(Boolean);
+    let extraDurasi = 0;
+    let has2YearStorage = false;
 
-    const totalHarga = pkg.price + hargaAddon + Number(body.transportFee || 0) + Number(body.ticketFee || 0);
-    const dpAmount = Math.ceil(totalHarga / 2);
-    const bookingCode = `CG-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    for (const item of selectedAddons) {
+      const cfg = configs.find((c) => c.id === item.id);
+      const qty = Math.max(0, Number(item.qty || 0));
+      if (!cfg || qty === 0) continue;
 
-    const { data: booking, error } = await supabase.from("bookings").insert({
-      booking_code: bookingCode,
-      email: body.email,
-      nama_lengkap: body.namaLengkap,
-      no_telp: body.noTelp,
-      instagram: body.instagram,
-      universitas: body.universitas,
-      ig_mua_kebaya: body.igMuaKebaya,
-      nama_lokasi: body.namaLokasi,
-      link_gmaps: body.linkGmaps,
-      lat: body.lat,
-      lng: body.lng,
-      distance_km: body.distanceKm || 0,
-      is_tmii: Boolean(body.isTmii),
-      tanggal_foto: body.tanggalFoto,
-      waktu_foto: body.waktuFoto,
-      durasi_menit: pkg.duration_minutes + extraMenit,
-      is_by_owner: pkg.category === "package_owner",
-      package_id: pkg.id,
-      package_name: pkg.name,
-      addons: validAddons,
-      harga_paket: pkg.price,
-      harga_addon: hargaAddon,
-      transport_fee: Number(body.transportFee || 0),
-      ticket_fee: Number(body.ticketFee || 0),
-      total_harga: totalHarga,
-      dp_amount: dpAmount,
-      has_2year_storage: has2Yr
-    }).select().single();
+      addonsResolved.push({
+        id: cfg.id,
+        name: cfg.name,
+        price: Number(cfg.price),
+        qty
+      });
+      hargaAddon += Number(cfg.price) * qty;
+      extraDurasi += Number(cfg.duration_minutes || 0) * qty;
+      if (cfg.id.includes("gdrive2y")) has2YearStorage = true;
+    }
 
-    if (error) throw error;
+    const hargaPaket = Number(pkg.price);
+    const durasiMenit = Number(pkg.duration_minutes || 60) + extraDurasi;
+    const isByOwner = pkg.category === "package_owner";
+    const finalTransport = isByOwner ? Number(transportFee || 0) : 0;
+    const finalTicket = Number(ticketFee || 0);
+    const totalHarga = hargaPaket + hargaAddon + finalTransport + finalTicket;
 
-    const orderId = `${bookingCode}-DP`;
-    const qris = await createMidtransQris(orderId, dpAmount, {
-      nama: body.namaLengkap, email: body.email, phone: body.noTelp
-    });
+    // 2. Generate kode booking unik (CG-2027-XXXX)
+    const year = new Date().getFullYear();
+    const rand = Math.floor(1000 + Math.random() * 9000);
+    const bookingCode = `CG-${year}-${rand}`;
 
-    const qrAction = qris.actions?.find((a) => a.name === "generate-qr-code");
-    await supabase.from("payments").insert({
+    // 3. Simpan booking ke Supabase (Full Payment 100%)
+    const { data: booking, error: bookErr } = await supabase
+      .from("bookings")
+      .insert({
+        booking_code: bookingCode,
+        email,
+        nama_lengkap: namaLengkap,
+        no_telp: noTelp,
+        instagram: instagram || "",
+        universitas,
+        ig_mua_kebaya: igMuaKebaya || "",
+        nama_lokasi: namaLokasi,
+        link_gmaps: linkGmaps,
+        tanggal_foto: tanggalFoto,
+        waktu_foto: waktuFoto,
+        package_name: pkg.name,
+        harga_paket: hargaPaket,
+        durasi_menit: durasiMenit,
+        is_by_owner: isByOwner,
+        addons: addonsResolved,
+        transport_fee: finalTransport,
+        ticket_fee: finalTicket,
+        total_harga: totalHarga,
+        dp_amount: totalHarga,
+        paid_amount: 0,
+        payment_status: "UNPAID",
+        booking_status: "PENDING_DP",
+        has_2year_storage: has2YearStorage
+      })
+      .select()
+      .single();
+
+    if (bookErr) throw bookErr;
+
+    // 4. Buat transaksi QRIS Midtrans sebesar 100% totalHarga
+    const orderId = `${bookingCode}-FULL`;
+    const chargeUrl =
+      process.env.MIDTRANS_IS_PRODUCTION === "true"
+        ? "https://api.midtrans.com/v2/charge"
+        : "https://api.sandbox.midtrans.com/v2/charge";
+
+    const auth = Buffer.from(process.env.MIDTRANS_SERVER_KEY + ":").toString("base64");
+    const midtransRes = await fetch(chargeUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${auth}`,
+        "Content-Type": "application/json",
+        Accept: "application/json"
+      },
+      body: JSON.stringify({
+        payment_type: "qris",
+        transaction_details: {
+          order_id: orderId,
+          gross_amount: Math.round(totalHarga)
+        },
+        customer_details: {
+          first_name: namaLengkap,
+          email,
+          phone: noTelp
+        }
+      })
+    }).then((r) => r.json());
+
+    if (midtransRes.status_code !== "201" && midtransRes.status_code !== "200") {
+      throw new Error(midtransRes.status_message || "Gagal membuat QRIS Midtrans.");
+    }
+
+    const qrisAction = (midtransRes.actions || []).find((a) => a.name === "generate-qr-code");
+
+    // 5. Simpan record pembayaran ke tabel payments
+    const { error: payErr } = await supabase.from("payments").insert({
       booking_id: booking.id,
       order_id: orderId,
-      payment_type: "DP",
-      amount: dpAmount,
-      qris_url: qrAction?.url || "",
-      qris_string: qris.qr_string || ""
+      payment_type: "FULL",
+      amount: totalHarga,
+      status: "PENDING"
     });
+    if (payErr) throw payErr;
 
     return res.status(200).json({
+      ok: true,
       bookingCode,
       orderId,
-      dpAmount,
-      totalHarga,
-      qrisUrl: qrAction?.url,
-      qrisString: qris.qr_string
+      amount: totalHarga,
+      dpAmount: totalHarga,
+      qrisUrl: qrisAction?.url || null,
+      qrisString: midtransRes.qr_string || null
     });
   } catch (err) {
+    console.error("create-booking error:", err);
     return res.status(500).json({ error: err.message });
   }
 }

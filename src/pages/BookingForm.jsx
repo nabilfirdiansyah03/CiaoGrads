@@ -99,7 +99,7 @@ export default function BookingForm() {
     }
   };
 
-  // Hitung Total Real-time
+  // Hitung Total Real-time (Full Payment 100%)
   const hargaPaket = selectedPkg?.price || 0;
   const hargaAddon = Object.entries(addonQty).reduce((sum, [id, qty]) => {
     const cfg = configs.find((c) => c.id === id);
@@ -110,7 +110,6 @@ export default function BookingForm() {
     return sum + (cfg ? cfg.duration_minutes * qty : 0);
   }, 0);
   const totalHarga = hargaPaket + hargaAddon + locCalc.transportFee + locCalc.ticketFee;
-  const dpAmount = Math.ceil(totalHarga / 2);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -180,7 +179,9 @@ export default function BookingForm() {
               <Camera className="w-3.5 h-3.5" /> Booking Form 2027
             </span>
             <h1 className="text-2xl sm:text-3xl font-extrabold mt-2 tracking-tight">CIAOGRADS.</h1>
-            <p className="text-neutral-400 text-sm mt-1">Booking sesi foto wisuda cepat dengan pembayaran DP 50% QRIS otomatis.</p>
+            <p className="text-neutral-400 text-sm mt-1">
+              Booking sesi foto wisuda dengan pembayaran Full Payment QRIS otomatis (50% Refund Policy maks. H-3).
+            </p>
           </div>
         </div>
       </header>
@@ -239,10 +240,19 @@ export default function BookingForm() {
             </button>
           </div>
 
-          {tier === "package_owner" && (
-            <div className="bg-yellow-50 border border-yellow-300 text-neutral-900 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-yellow-600 shrink-0" />
-              <span>Untuk paket <b>By Owner</b>, mohon pastikan ketersediaan jadwal owner via WA terlebih dahulu. Biaya transport dihitung otomatis dari Allogio.</span>
+          {tier === "package_owner" ? (
+            <div className="bg-yellow-50 border border-yellow-300 text-neutral-900 px-3.5 py-2.5 rounded-xl text-xs flex items-start gap-2">
+              <Sparkles className="w-4 h-4 text-yellow-600 shrink-0 mt-0.5" />
+              <span>
+                Paket <b>By Owner</b> sudah termasuk <b>Dreamy Effect & Flash/Strobist</b> serta <b>Free Transport</b> area GS, BSD, Alam Sutera – Senayan. Mohon konfirmasi ketersediaan jadwal owner via WA terlebih dahulu.
+              </span>
+            </div>
+          ) : (
+            <div className="bg-neutral-100 border border-neutral-200 text-neutral-800 px-3.5 py-2.5 rounded-xl text-xs flex items-start gap-2">
+              <Sparkles className="w-4 h-4 text-neutral-600 shrink-0 mt-0.5" />
+              <span>
+                Paket <b>By Team</b> sudah termasuk <b>Transport</b>. Efek Flash/Strobist dan Dreamy tersedia pada pilihan Add-on di bawah.
+              </span>
             </div>
           )}
 
@@ -252,10 +262,10 @@ export default function BookingForm() {
               return (
                 <button key={pkg.id} type="button" onClick={() => setSelectedPkgId(pkg.id)}
                   className={`text-left p-4 rounded-xl border-2 transition ${active ? "border-neutral-950 bg-yellow-50/60" : "border-neutral-200 hover:border-neutral-400"}`}>
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start justify-between gap-3">
                     <div>
                       <p className="font-bold text-neutral-950">{pkg.name}</p>
-                      <p className="text-xs text-neutral-600 mt-1">{pkg.description}</p>
+                      <p className="text-xs text-neutral-600 mt-1 leading-relaxed">{pkg.description}</p>
                     </div>
                     <span className="font-extrabold text-neutral-950 whitespace-nowrap">{formatRupiah(pkg.price)}</span>
                   </div>
@@ -271,10 +281,12 @@ export default function BookingForm() {
               {addons.map((a) => {
                 const qty = addonQty[a.id] || 0;
                 return (
-                  <div key={a.id} className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${qty > 0 ? "border-neutral-950 bg-yellow-50/40" : "border-neutral-200"}`}>
+                  <div key={a.id} className={`p-3 rounded-xl border flex items-center justify-between gap-2.5 ${qty > 0 ? "border-neutral-950 bg-yellow-50/40" : "border-neutral-200"}`}>
                     <div className="min-w-0">
-                      <p className="text-xs font-bold text-neutral-900 truncate">{a.name}</p>
-                      <p className="text-xs text-neutral-500">{formatRupiah(a.price)}{a.unit !== "flat" ? ` / ${a.unit.replace("per_", "")}` : ""}</p>
+                      <p className="text-xs font-bold text-neutral-900 leading-snug">{a.name}</p>
+                      <p className="text-xs text-neutral-500 mt-0.5">
+                        {formatRupiah(a.price)}{a.unit !== "flat" ? ` / ${a.unit.replace("per_", "")}` : ""}
+                      </p>
                     </div>
                     {a.unit === "flat" ? (
                       <button type="button" onClick={() => toggleAddon(a)}
@@ -302,25 +314,31 @@ export default function BookingForm() {
             Jadwal & Lokasi Sesi
           </h2>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-4">
             <div>
-              <label className="text-xs font-semibold text-neutral-600 flex items-center gap-1 mb-1"><Calendar className="w-3.5 h-3.5" /> Tanggal Foto *</label>
+              <label className="text-xs font-semibold text-neutral-600 flex items-center gap-1 mb-1">
+                <Calendar className="w-3.5 h-3.5" /> Tanggal Foto *
+              </label>
               <input required type="date" value={form.tanggalFoto}
                 onChange={(e) => { setForm({ ...form, tanggalFoto: e.target.value }); setLocCalc((p) => ({ ...p, checked: false })); }}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
+                className="w-1/2 sm:w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm block" />
             </div>
             <div>
-              <label className="text-xs font-semibold text-neutral-600 flex items-center gap-1 mb-1"><Clock className="w-3.5 h-3.5" /> Jam Mulai * ({totalDurasi} menit)</label>
+              <label className="text-xs font-semibold text-neutral-600 flex items-center gap-1 mb-1">
+                <Clock className="w-3.5 h-3.5" /> Jam Mulai * ({totalDurasi} menit)
+              </label>
               <input required type="time" value={form.waktuFoto}
                 onChange={(e) => setForm({ ...form, waktuFoto: e.target.value })}
+                className="w-1/2 sm:w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm block" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <input required type="text" placeholder="Nama Lokasi / Gedung (misal: UMN / TMII) *" value={form.namaLokasi}
+                onChange={(e) => setForm({ ...form, namaLokasi: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
+              <input required type="url" placeholder="Link Google Maps Lokasi *" value={form.linkGmaps}
+                onChange={(e) => { setForm({ ...form, linkGmaps: e.target.value }); setLocCalc((p) => ({ ...p, checked: false })); }}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
             </div>
-            <input required type="text" placeholder="Nama Lokasi / Gedung (misal: UMN / TMII) *" value={form.namaLokasi}
-              onChange={(e) => setForm({ ...form, namaLokasi: e.target.value })}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
-            <input required type="url" placeholder="Link Google Maps Lokasi *" value={form.linkGmaps}
-              onChange={(e) => { setForm({ ...form, linkGmaps: e.target.value }); setLocCalc((p) => ({ ...p, checked: false })); }}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
           </div>
 
           <button type="button" onClick={handleCalculateLocation} disabled={locCalc.loading}
@@ -348,13 +366,13 @@ export default function BookingForm() {
         <div className="fixed bottom-0 left-0 right-0 bg-neutral-950 text-white border-t-2 border-yellow-400 px-4 py-3.5 z-40">
           <div className="max-w-3xl mx-auto flex items-center justify-between gap-4">
             <div>
-              <p className="text-[11px] text-neutral-400">Total {formatRupiah(totalHarga)} • Bayar DP 50%</p>
-              <p className="text-lg sm:text-xl font-extrabold text-yellow-400">{formatRupiah(dpAmount)}</p>
+              <p className="text-[11px] text-neutral-400">Total Pembayaran (Full 100%)</p>
+              <p className="text-lg sm:text-xl font-extrabold text-yellow-400">{formatRupiah(totalHarga)}</p>
             </div>
             <button type="submit" disabled={submitting}
               className="px-5 py-3 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-sm hover:bg-yellow-300 flex items-center gap-2 disabled:opacity-50">
               {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <QrCode className="w-4 h-4" />}
-              Bayar DP via QRIS
+              Bayar via QRIS
             </button>
           </div>
         </div>
@@ -368,9 +386,9 @@ export default function BookingForm() {
               <X className="w-5 h-5" />
             </button>
             <div className="inline-flex items-center gap-1.5 bg-yellow-400 text-neutral-950 text-xs font-extrabold px-3 py-1 rounded-full">
-              QRIS OTOMATIS • DP 50%
+              QRIS OTOMATIS • FULL PAYMENT
             </div>
-            <h3 className="font-extrabold text-xl">{formatRupiah(qrisModal.dpAmount)}</h3>
+            <h3 className="font-extrabold text-xl">{formatRupiah(qrisModal.amount || qrisModal.dpAmount || totalHarga)}</h3>
             <p className="text-xs text-neutral-500">Kode Booking: <b>{qrisModal.bookingCode}</b></p>
 
             <div className="bg-neutral-50 p-4 rounded-xl border border-neutral-200 flex justify-center">

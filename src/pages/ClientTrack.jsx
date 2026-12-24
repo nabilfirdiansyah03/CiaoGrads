@@ -8,7 +8,7 @@ import {
 import { supabase, formatRupiah } from "../lib/supabase";
 
 const STEPS = [
-  { key: "PENDING_DP", label: "Menunggu DP" },
+  { key: "PENDING_DP", label: "Menunggu Bayar" },
   { key: "CONFIRMED", label: "Terkonfirmasi" },
   { key: "SHOT_DONE", label: "Sesi Selesai" },
   { key: "PHOTO_READY", label: "Pilih Foto" },
@@ -18,7 +18,7 @@ const STEPS = [
 ];
 
 const STATUS_LABELS = {
-  PENDING_DP: "Menunggu DP",
+  PENDING_DP: "Menunggu Pembayaran",
   CONFIRMED: "Terkonfirmasi",
   SHOT_DONE: "Sesi Selesai",
   PHOTO_READY: "Foto Siap Dipilih",
@@ -73,17 +73,36 @@ export default function ClientTrack() {
 
   useEffect(() => { loadData(); }, [code]);
 
-  // Polling Pelunasan QRIS
+  // Polling QRIS (berlaku untuk Reschedule, Upgrade Paket, maupun Pelunasan lama)
   useEffect(() => {
     if (!qrisModal) return;
     const t = setInterval(async () => {
-      const res = await fetch(`/api/get-booking?code=${code}`).then((r) => r.json());
-      if (res.booking?.payment_status === "PAID_FULL") {
-        clearInterval(t);
-        setBooking(res.booking);
-        setQrisModal(null);
-        setNotice({ type: "success", text: "Pembayaran pelunasan berhasil diterima! Status kamu sekarang LUNAS." });
-      }
+      try {
+        const res = await fetch(`/api/get-booking?code=${code}`).then((r) => r.json());
+        if (!res.booking) return;
+
+        const paidIncreased = Number(res.booking.paid_amount || 0) > Number(qrisModal.prevPaidAmount || 0);
+        const becameFull = qrisModal.paymentType === "PELUNASAN" && res.booking.payment_status === "PAID_FULL";
+
+        if (paidIncreased || becameFull) {
+          clearInterval(t);
+          setBooking(res.booking);
+          setResForm({
+            tanggalFoto: res.booking.tanggal_foto,
+            waktuFoto: String(res.booking.waktu_foto).slice(0, 5),
+            namaLokasi: res.booking.nama_lokasi,
+            linkGmaps: res.booking.link_gmaps
+          });
+          const doneMsg =
+            qrisModal.paymentType === "RESCHEDULE"
+              ? "Pembayaran reschedule berhasil! Jadwal & lokasi sesi sudah otomatis diperbarui."
+              : qrisModal.paymentType === "UPGRADE"
+              ? "Pembayaran upgrade paket berhasil! Paket booking kamu sudah diperbarui."
+              : "Pembayaran pelunasan berhasil diterima! Status kamu sekarang LUNAS.";
+          setQrisModal(null);
+          setNotice({ type: "success", text: doneMsg });
+        }
+      } catch {}
     }, 4000);
     return () => clearInterval(t);
   }, [qrisModal, code]);
@@ -104,7 +123,7 @@ export default function ClientTrack() {
   }
 
   const isCancelled = booking.booking_status === "CANCELLED";
-  const sisaBayar = Math.max(0, booking.total_harga - booking.paid_amount);
+  const sisaBayar = Math.max(0, Number(booking.total_harga || 0) - Number(booking.paid_amount || 0));
   const diffDays = Math.ceil((new Date(booking.tanggal_foto) - new Date()) / 86400000);
   const canEdit = diffDays >= 3 && !["COMPLETED", "CANCELLED"].includes(booking.booking_status);
   const isH2Warning = !isCancelled && sisaBayar > 0 && diffDays <= 2;
@@ -115,7 +134,7 @@ export default function ClientTrack() {
     ? { label: "LUNAS", cls: "bg-green-500 text-white" }
     : booking.payment_status === "DP_PAID"
     ? { label: "DP TERBAYAR", cls: "bg-yellow-400 text-neutral-950" }
-    : { label: "MENUNGGU DP", cls: "bg-neutral-700 text-white" };
+    : { label: "MENUNGGU BAYAR", cls: "bg-neutral-700 text-white" };
 
   const handlePayPelunasan = async () => {
     setActionLoading(true);
@@ -126,7 +145,7 @@ export default function ClientTrack() {
         body: JSON.stringify({ bookingCode: booking.booking_code })
       }).then((r) => r.json());
       if (res.error) throw new Error(res.error);
-      setQrisModal(res);
+      setQrisModal({ ...res, paymentType: "PELUNASAN", prevPaidAmount: booking.paid_amount });
     } catch (err) {
       setNotice({ type: "error", text: err.message });
     } finally {
@@ -160,9 +179,10 @@ export default function ClientTrack() {
       }).then((r) => r.json());
       if (res.error) throw new Error(res.error);
 
-      setBooking(res.booking);
       setEditModal(null);
-      setNotice({ type: "success", text: "Jadwal berhasil diubah. Biaya reschedule Rp150.000 otomatis ditambahkan ke sisa pelunasan." });
+      if (res.requiresPayment) {
+        setQrisModal({ ...res, prevPaidAmount: booking.paid_amount });
+      }
     } catch (err) {
       setNotice({ type: "error", text: err.message });
     } finally {
@@ -186,9 +206,10 @@ export default function ClientTrack() {
       }).then((r) => r.json());
       if (res.error) throw new Error(res.error);
 
-      setBooking(res.booking);
       setEditModal(null);
-      setNotice({ type: "success", text: "Paket berhasil di-upgrade tanpa biaya reschedule! Selisih harga masuk ke sisa pelunasan." });
+      if (res.requiresPayment) {
+        setQrisModal({ ...res, prevPaidAmount: booking.paid_amount });
+      }
     } catch (err) {
       setNotice({ type: "error", text: err.message });
     } finally {
@@ -227,6 +248,8 @@ export default function ClientTrack() {
   };
 
   const currentStepIdx = STEPS.findIndex((s) => s.key === booking.booking_status);
+  const selectedUpgradePkg = packages.find((p) => p.id === upgradePkgId);
+  const upgradeDiff = selectedUpgradePkg ? Math.max(0, selectedUpgradePkg.price - booking.harga_paket) : 0;
 
   return (
     <div className="min-h-screen bg-neutral-50 pb-20">
@@ -251,7 +274,7 @@ export default function ClientTrack() {
           </div>
         )}
 
-        {/* Progress Bar (Sinkron 100% dengan Status Admin) */}
+        {/* Progress Bar */}
         <div className="bg-white rounded-2xl p-5 border border-neutral-200">
           {isCancelled ? (
             <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-red-700">
@@ -281,26 +304,12 @@ export default function ClientTrack() {
                     return (
                       <div key={step.key} className="relative flex flex-col items-center">
                         {idx < STEPS.length - 1 && (
-                          <div
-                            className={`absolute left-1/2 top-3.5 h-0.5 w-full ${
-                              isDone ? "bg-neutral-950" : "bg-neutral-200"
-                            }`}
-                          />
+                          <div className={`absolute left-1/2 top-3.5 h-0.5 w-full ${isDone ? "bg-neutral-950" : "bg-neutral-200"}`} />
                         )}
-                        <div
-                          className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition ${
-                            reached
-                              ? "bg-neutral-950 text-yellow-400"
-                              : "bg-neutral-200 text-neutral-500"
-                          } ${isActive ? "ring-4 ring-yellow-300" : ""}`}
-                        >
+                        <div className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition ${reached ? "bg-neutral-950 text-yellow-400" : "bg-neutral-200 text-neutral-500"} ${isActive ? "ring-4 ring-yellow-300" : ""}`}>
                           {isDone ? <Check className="w-3.5 h-3.5" /> : idx + 1}
                         </div>
-                        <span
-                          className={`text-[10px] sm:text-xs mt-1.5 leading-tight font-semibold ${
-                            reached ? "text-neutral-950" : "text-neutral-400"
-                          }`}
-                        >
+                        <span className={`text-[10px] sm:text-xs mt-1.5 leading-tight font-semibold ${reached ? "text-neutral-950" : "text-neutral-400"}`}>
                           {step.label}
                         </span>
                       </div>
@@ -312,7 +321,7 @@ export default function ClientTrack() {
           )}
         </div>
 
-        {/* Kartu Pembayaran & Pelunasan */}
+        {/* Kartu Pembayaran */}
         <div className={`rounded-2xl p-5 border-2 ${isH2Warning ? "bg-yellow-50 border-yellow-400" : "bg-white border-neutral-200"}`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -328,8 +337,8 @@ export default function ClientTrack() {
                 {isCancelled
                   ? "Pesanan Dibatalkan"
                   : sisaBayar > 0
-                  ? `Sisa Pelunasan: ${formatRupiah(sisaBayar)}`
-                  : "Pembayaran Sudah Lunas"}
+                  ? `Sisa Tagihan: ${formatRupiah(sisaBayar)}`
+                  : "Pembayaran Lunas (100%)"}
               </p>
               {booking.reschedule_fee > 0 && (
                 <p className="text-xs text-neutral-600">Termasuk biaya reschedule: {formatRupiah(booking.reschedule_fee)}</p>
@@ -342,7 +351,7 @@ export default function ClientTrack() {
                 className="px-5 py-3 rounded-xl bg-neutral-950 text-yellow-400 font-extrabold text-sm hover:bg-neutral-800 flex items-center justify-center gap-2"
               >
                 {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
-                Bayar Pelunasan QRIS
+                Bayar Sisa via QRIS
               </button>
             )}
           </div>
@@ -369,7 +378,7 @@ export default function ClientTrack() {
               onClick={() => setEditModal("upgrade")}
               className="px-4 py-2 rounded-xl bg-yellow-400 text-neutral-950 text-xs font-bold flex items-center gap-1.5 hover:bg-yellow-300 disabled:opacity-40"
             >
-              <ArrowUpCircle className="w-3.5 h-3.5" /> Upgrade Paket (Free Reschedule)
+              <ArrowUpCircle className="w-3.5 h-3.5" /> Upgrade Paket
             </button>
             {!canEdit && <span className="text-[11px] text-neutral-400 self-center">Perubahan jadwal terkunci (maksimal H-3).</span>}
           </div>
@@ -386,7 +395,7 @@ export default function ClientTrack() {
           )}
         </div>
 
-        {/* Galeri Pilih Foto ala Fastpik */}
+        {/* Galeri Pilih Foto */}
         {(booking.photos || []).length > 0 && (
           <div className="bg-white rounded-2xl p-5 border border-neutral-200 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -450,27 +459,40 @@ export default function ClientTrack() {
             {editModal === "reschedule" ? (
               <form onSubmit={handleReschedule} className="space-y-3">
                 <h3 className="font-extrabold text-lg">Reschedule Jadwal / Lokasi</h3>
-                <p className="text-xs text-neutral-500">Dikenakan biaya tambahan <b>Rp150.000</b> yang masuk ke tagihan pelunasan.</p>
-                <input required type="date" value={resForm.tanggalFoto} onChange={(e) => setResForm({ ...resForm, tanggalFoto: e.target.value })} className="w-full px-3 py-2 rounded-xl border text-sm" />
-                <input required type="time" value={resForm.waktuFoto} onChange={(e) => setResForm({ ...resForm, waktuFoto: e.target.value })} className="w-full px-3 py-2 rounded-xl border text-sm" />
+                <p className="text-xs text-neutral-500">
+                  Biaya reschedule <b>Rp150.000</b> (+ selisih transport/tiket jika lokasi baru lebih jauh) dibayar langsung via QRIS. Jadwal otomatis berubah setelah pembayaran lunas.
+                </p>
+                <div className="space-y-2.5">
+                  <input required type="date" value={resForm.tanggalFoto} onChange={(e) => setResForm({ ...resForm, tanggalFoto: e.target.value })} className="w-1/2 sm:w-full px-3 py-2 rounded-xl border text-sm block" />
+                  <input required type="time" value={resForm.waktuFoto} onChange={(e) => setResForm({ ...resForm, waktuFoto: e.target.value })} className="w-1/2 sm:w-full px-3 py-2 rounded-xl border text-sm block" />
+                </div>
                 <input required type="text" placeholder="Nama Lokasi Baru" value={resForm.namaLokasi} onChange={(e) => setResForm({ ...resForm, namaLokasi: e.target.value })} className="w-full px-3 py-2 rounded-xl border text-sm" />
                 <input required type="url" placeholder="Link Google Maps Baru" value={resForm.linkGmaps} onChange={(e) => setResForm({ ...resForm, linkGmaps: e.target.value })} className="w-full px-3 py-2 rounded-xl border text-sm" />
                 <button type="submit" disabled={actionLoading} className="w-full py-2.5 rounded-xl bg-neutral-950 text-yellow-400 font-bold text-sm">
-                  {actionLoading ? "Menyimpan..." : "Konfirmasi Reschedule (+150K)"}
+                  {actionLoading ? "Membuat QRIS..." : "Lanjut Bayar QRIS Reschedule"}
                 </button>
               </form>
             ) : (
               <form onSubmit={handleUpgrade} className="space-y-3">
                 <h3 className="font-extrabold text-lg">Upgrade Paket</h3>
-                <p className="text-xs text-neutral-500">Bebas biaya reschedule. Hanya membayar selisih harga paket.</p>
+                <p className="text-xs text-neutral-500">
+                  Tanpa biaya reschedule—cukup bayar selisih harga paket via QRIS. Paket otomatis diperbarui setelah pembayaran lunas.
+                </p>
                 <select required value={upgradePkgId} onChange={(e) => setUpgradePkgId(e.target.value)} className="w-full px-3 py-2.5 rounded-xl border text-sm">
                   <option value="">-- Pilih Paket Lebih Tinggi --</option>
                   {packages.filter((p) => p.price > booking.harga_paket).map((p) => (
-                    <option key={p.id} value={p.id}>{p.name} — {formatRupiah(p.price)}</option>
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {formatRupiah(p.price)} (+{formatRupiah(p.price - booking.harga_paket)})
+                    </option>
                   ))}
                 </select>
+                {upgradeDiff > 0 && (
+                  <p className="text-xs font-bold text-neutral-800">
+                    Nominal yang dibayar sekarang: <span className="text-neutral-950">{formatRupiah(upgradeDiff)}</span>
+                  </p>
+                )}
                 <button type="submit" disabled={actionLoading} className="w-full py-2.5 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-sm">
-                  {actionLoading ? "Memproses..." : "Konfirmasi Upgrade Paket"}
+                  {actionLoading ? "Membuat QRIS..." : "Lanjut Bayar QRIS Upgrade"}
                 </button>
               </form>
             )}
@@ -494,17 +516,30 @@ export default function ClientTrack() {
         </div>
       )}
 
-      {/* Modal QRIS Pelunasan */}
+      {/* Modal QRIS (Reschedule / Upgrade / Pelunasan) */}
       {qrisModal && (
         <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-6 text-center space-y-4 relative">
             <button onClick={() => setQrisModal(null)} className="absolute top-4 right-4 text-neutral-400"><X className="w-5 h-5" /></button>
-            <span className="inline-block bg-yellow-400 text-neutral-950 text-xs font-extrabold px-3 py-1 rounded-full">PELUNASAN QRIS</span>
+            <span className="inline-block bg-yellow-400 text-neutral-950 text-xs font-extrabold px-3 py-1 rounded-full">
+              {qrisModal.paymentType === "RESCHEDULE"
+                ? "QRIS BIAYA RESCHEDULE"
+                : qrisModal.paymentType === "UPGRADE"
+                ? "QRIS UPGRADE PAKET"
+                : "PELUNASAN QRIS"}
+            </span>
             <h3 className="font-extrabold text-xl">{formatRupiah(qrisModal.amount)}</h3>
             <div className="bg-neutral-50 p-4 rounded-xl border flex justify-center">
-              {qrisModal.qrisUrl ? <img src={qrisModal.qrisUrl} alt="QRIS" className="w-56 h-56 object-contain" /> : <QRCodeSVG value={qrisModal.qrisString || ""} size={220} />}
+              {qrisModal.qrisUrl ? (
+                <img src={qrisModal.qrisUrl} alt="QRIS" className="w-56 h-56 object-contain" />
+              ) : (
+                <QRCodeSVG value={qrisModal.qrisString || ""} size={220} />
+              )}
             </div>
-            <p className="text-xs text-neutral-500 flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin text-yellow-500" /> Menunggu pembayaran...</p>
+            <p className="text-xs text-neutral-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-yellow-500" />
+              Menunggu pembayaran... data otomatis ter-update setelah lunas.
+            </p>
           </div>
         </div>
       )}

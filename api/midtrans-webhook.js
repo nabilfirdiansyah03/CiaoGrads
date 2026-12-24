@@ -14,7 +14,7 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: "order_id tidak ditemukan" });
     }
 
-    // 1. Verifikasi langsung ke Midtrans Core API (bebas error mismatch signature Access Keys baru)
+    // 1. Verifikasi langsung ke Midtrans Core API
     const statusBase =
       process.env.MIDTRANS_IS_PRODUCTION === "true"
         ? "https://api.midtrans.com/v2"
@@ -35,7 +35,6 @@ export default async function handler(req, res) {
     const transaction_status = verifyRes.transaction_status;
     const fraud_status = verifyRes.fraud_status;
 
-    // Jika status masih pending, langsung balas 200 agar Midtrans tidak retry terus
     if (transaction_status === "pending") {
       return res.status(200).json({ ok: true, status: "pending" });
     }
@@ -61,7 +60,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, status: transaction_status });
     }
 
-    // 4. Jika pembayaran sukses (settlement / capture)
+    // 4. Cek apakah sudah lunas (settlement / capture)
     const isPaid =
       transaction_status === "settlement" ||
       (transaction_status === "capture" && fraud_status !== "challenge");
@@ -70,18 +69,13 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, status: transaction_status });
     }
 
-    // Cegah double-proses jika Midtrans mengirim notifikasi ulang
+    // Cegah double-proses jika Midtrans retry
     if (payment.status === "PAID") {
       return res.status(200).json({ ok: true, message: "Sudah diproses sebelumnya" });
     }
 
-    // Update status payment
-    await supabase
-      .from("payments")
-      .update({ status: "PAID" })
-      .eq("id", payment.id);
+    await supabase.from("payments").update({ status: "PAID" }).eq("id", payment.id);
 
-    // Ambil data booking terkait
     const { data: booking, error: bookErr } = await supabase
       .from("bookings")
       .select("*")
@@ -92,28 +86,66 @@ export default async function handler(req, res) {
       return res.status(404).json({ error: "Data booking tidak ditemukan" });
     }
 
-    const newPaidAmount = Number(booking.paid_amount || 0) + Number(payment.amount || 0);
-    const newPaymentStatus = newPaidAmount >= Number(booking.total_harga) ? "PAID_FULL" : "DP_PAID";
-    const newBookingStatus =
-      booking.booking_status === "PENDING_DP" ? "CONFIRMED" : booking.booking_status;
+    const meta = payment.metadata || {};
+    let bookingPatch = {};
+    let gasAction = "ON_DP_PAID";
 
-    // Update Supabase lebih dulu agar polling di frontend langsung berhasil
-    const { data: updatedBooking } = await supabase
-      .from("bookings")
-      .update({
-        paid_amount: newPaidAmount,
+    if (payment.payment_type === "RESCHEDULE") {
+      const newTotal = Number(booking.total_harga || 0) + Number(payment.amount || 0);
+      const newPaid = Number(booking.paid_amount || 0) + Number(payment.amount || 0);
+
+      bookingPatch = {
+        tanggal_foto: meta.tanggal_foto || booking.tanggal_foto,
+        waktu_foto: meta.waktu_foto || booking.waktu_foto,
+        nama_lokasi: meta.nama_lokasi || booking.nama_lokasi,
+        link_gmaps: meta.link_gmaps || booking.link_gmaps,
+        transport_fee: meta.transport_fee ?? booking.transport_fee,
+        ticket_fee: meta.ticket_fee ?? booking.ticket_fee,
+        reschedule_fee: Number(booking.reschedule_fee || 0) + Number(meta.reschedule_fee_add || 150000),
+        total_harga: newTotal,
+        paid_amount: newPaid,
+        payment_status: newPaid >= newTotal ? "PAID_FULL" : "DP_PAID"
+      };
+      gasAction = "UPDATE_GCAL";
+    } else if (payment.payment_type === "UPGRADE") {
+      const newTotal = Number(booking.total_harga || 0) + Number(payment.amount || 0);
+      const newPaid = Number(booking.paid_amount || 0) + Number(payment.amount || 0);
+
+      bookingPatch = {
+        package_name: meta.package_name || booking.package_name,
+        harga_paket: meta.harga_paket ?? booking.harga_paket,
+        durasi_menit: meta.durasi_menit ?? booking.durasi_menit,
+        is_by_owner: meta.is_by_owner ?? booking.is_by_owner,
+        total_harga: newTotal,
+        paid_amount: newPaid,
+        payment_status: newPaid >= newTotal ? "PAID_FULL" : "DP_PAID"
+      };
+      gasAction = "UPDATE_GCAL";
+    } else {
+      // Pembayaran Booking Baru (FULL 100%) atau Pelunasan lama
+      const newPaid = Number(booking.paid_amount || 0) + Number(payment.amount || 0);
+      const newPaymentStatus = newPaid >= Number(booking.total_harga) ? "PAID_FULL" : "DP_PAID";
+      const newBookingStatus =
+        booking.booking_status === "PENDING_DP" ? "CONFIRMED" : booking.booking_status;
+
+      bookingPatch = {
+        paid_amount: newPaid,
         payment_status: newPaymentStatus,
         booking_status: newBookingStatus
-      })
+      };
+      gasAction = payment.payment_type === "PELUNASAN" ? "ON_PELUNASAN_PAID" : "ON_DP_PAID";
+    }
+
+    const { data: updatedBooking } = await supabase
+      .from("bookings")
+      .update(bookingPatch)
       .eq("id", booking.id)
       .select()
       .single();
 
-    // 5. Panggil Google Apps Script (GDrive, GCal, Email Invoice, Backup Sheet)
-   // 5. Panggil Google Apps Script (GDrive, GCal, Email Invoice, Backup Sheet)
+    // 5. Panggil Google Apps Script (GDrive, GCal, Sheet, Email)
     if (process.env.GAS_WEBAPP_URL) {
       try {
-        const gasAction = payment.payment_type === "PELUNASAN" ? "ON_PELUNASAN_PAID" : "ON_DP_PAID";
         const gasRes = await fetch(process.env.GAS_WEBAPP_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -125,9 +157,6 @@ export default async function handler(req, res) {
           })
         }).then((r) => r.json());
 
-        console.log("GAS Response:", JSON.stringify(gasRes));
-
-        // Tangkap format camelCase, snake_case, maupun yang dibungkus dalam .data
         const payload = gasRes?.data || gasRes || {};
         const folderId =
           payload.gdrive_folder_id || payload.gdriveFolderId || payload.folder_id || payload.folderId;
@@ -136,13 +165,13 @@ export default async function handler(req, res) {
         const eventId =
           payload.gcal_event_id || payload.gcalEventId || payload.event_id || payload.eventId;
 
-        const patch = {};
-        if (folderId) patch.gdrive_folder_id = folderId;
-        if (folderUrl) patch.gdrive_folder_url = folderUrl;
-        if (eventId) patch.gcal_event_id = eventId;
+        const gasPatch = {};
+        if (folderId) gasPatch.gdrive_folder_id = folderId;
+        if (folderUrl) gasPatch.gdrive_folder_url = folderUrl;
+        if (eventId) gasPatch.gcal_event_id = eventId;
 
-        if (Object.keys(patch).length > 0) {
-          await supabase.from("bookings").update(patch).eq("id", booking.id);
+        if (Object.keys(gasPatch).length > 0) {
+          await supabase.from("bookings").update(gasPatch).eq("id", booking.id);
         }
       } catch (gasErr) {
         console.error("GAS Worker error:", gasErr.message);
@@ -152,8 +181,9 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       order_id,
-      payment_status: newPaymentStatus,
-      booking_status: newBookingStatus
+      payment_type: payment.payment_type,
+      booking_status: updatedBooking?.booking_status,
+      payment_status: updatedBooking?.payment_status
     });
   } catch (err) {
     console.error("Webhook error:", err);
