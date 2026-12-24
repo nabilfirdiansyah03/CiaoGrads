@@ -22,7 +22,11 @@ export default async function handler(req, res) {
       waktuFoto,
       packageId,
       selectedAddons = [],
+      lat = null,
+      lng = null,
+      distanceKm = 0,
       transportFee = 0,
+      isTmii = false,
       ticketFee = 0
     } = req.body || {};
 
@@ -71,6 +75,7 @@ export default async function handler(req, res) {
     const isByOwner = pkg.category === "package_owner";
     const finalTransport = isByOwner ? Number(transportFee || 0) : 0;
     const finalTicket = Number(ticketFee || 0);
+    const finalIsTmii = Boolean(isTmii) || finalTicket > 0;
     const totalHarga = hargaPaket + hargaAddon + finalTransport + finalTicket;
 
     // 2. Generate kode booking unik (CG-2027-XXXX)
@@ -91,11 +96,16 @@ export default async function handler(req, res) {
         ig_mua_kebaya: igMuaKebaya || "",
         nama_lokasi: namaLokasi,
         link_gmaps: linkGmaps,
+        lat: lat !== null && lat !== "" ? Number(lat) : null,
+        lng: lng !== null && lng !== "" ? Number(lng) : null,
+        distance_km: Number(distanceKm || 0),
+        is_tmii: finalIsTmii,
         tanggal_foto: tanggalFoto,
         waktu_foto: waktuFoto,
         package_id: pkg.id,
         package_name: pkg.name,
         harga_paket: hargaPaket,
+        harga_addon: hargaAddon,
         durasi_menit: durasiMenit,
         is_by_owner: isByOwner,
         addons: addonsResolved,

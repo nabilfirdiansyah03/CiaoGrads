@@ -3,7 +3,7 @@ import { useParams } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
 import {
   CheckCircle2, Check, Clock, Calendar, MapPin, CreditCard, RefreshCw,
-  ArrowUpCircle, Image as ImageIcon, Loader2, Lock, X, XCircle, ExternalLink, AlertTriangle
+  ArrowUpCircle, Image as ImageIcon, Loader2, Lock, X, XCircle, ExternalLink, AlertTriangle, Info
 } from "lucide-react";
 import { supabase, formatRupiah } from "../lib/supabase";
 
@@ -33,6 +33,7 @@ export default function ClientTrack() {
   const [booking, setBooking] = useState(null);
   const [packages, setPackages] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState({ type: "", text: "" });
 
   // Modal States
@@ -72,6 +73,18 @@ export default function ClientTrack() {
   };
 
   useEffect(() => { loadData(); }, [code]);
+
+  const handleRefreshData = async () => {
+    setRefreshing(true);
+    try {
+      await loadData();
+      setNotice({ type: "success", text: "Data booking terbaru berhasil diperbarui." });
+    } catch {
+      setNotice({ type: "error", text: "Gagal memuat ulang data. Coba lagi beberapa saat." });
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   // Polling QRIS (berlaku untuk Reschedule, Upgrade Paket, maupun Pelunasan lama)
   useEffect(() => {
@@ -267,6 +280,25 @@ export default function ClientTrack() {
       </header>
 
       <div className="max-w-3xl mx-auto px-4 mt-6 space-y-5">
+        {/* Peringatan & Tombol Refresh Data */}
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-amber-900">
+            <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+            <p className="text-xs leading-relaxed">
+              <b>Harap refresh ulang halaman</b> atau klik tombol <b>Refresh Data</b> secara berkala (terutama setelah pembayaran, reschedule, atau saat menunggu galeri foto) agar data terbaru muncul.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleRefreshData}
+            disabled={refreshing}
+            className="px-3.5 py-2 rounded-xl bg-neutral-950 text-yellow-400 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-neutral-800 shrink-0 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            {refreshing ? "Memuat..." : "Refresh Data"}
+          </button>
+        </div>
+
         {notice.text && (
           <div className={`px-4 py-3 rounded-xl text-sm flex items-center gap-2 ${notice.type === "error" ? "bg-red-50 text-red-800 border border-red-200" : "bg-green-50 text-green-800 border border-green-200"}`}>
             <CheckCircle2 className="w-4 h-4 shrink-0" />
