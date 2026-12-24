@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
 import {
   Camera, MapPin, Calendar, Clock, CheckCircle2, AlertTriangle,
-  Loader2, Plus, Minus, QrCode, X, Sparkles
+  Loader2, Plus, Minus, QrCode, X, Sparkles, ArrowUp
 } from "lucide-react";
 import { supabase, formatRupiah } from "../lib/supabase";
 
@@ -99,6 +99,11 @@ export default function BookingForm() {
     }
   };
 
+  const scrollToLocationCalc = () => {
+    const el = document.getElementById("location-calc-section");
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+
   // Hitung Total Real-time (Full Payment 100%)
   const hargaPaket = selectedPkg?.price || 0;
   const hargaAddon = Object.entries(addonQty).reduce((sum, [id, qty]) => {
@@ -115,6 +120,7 @@ export default function BookingForm() {
     e.preventDefault();
     if (!locCalc.checked) {
       setErrorMsg("Klik tombol 'Hitung Jarak & Biaya Lokasi' terlebih dahulu sebelum lanjut bayar.");
+      scrollToLocationCalc();
       return;
     }
     setSubmitting(true);
@@ -170,7 +176,7 @@ export default function BookingForm() {
   }
 
   return (
-    <div className="min-h-screen bg-neutral-50 pb-32">
+    <div className="min-h-screen bg-neutral-50 pb-40">
       {/* Header */}
       <header className="bg-neutral-950 text-white py-8 px-4 border-b-4 border-yellow-400">
         <div className="max-w-3xl mx-auto flex items-center justify-between">
@@ -308,7 +314,7 @@ export default function BookingForm() {
         </section>
 
         {/* Section 3: Jadwal & Lokasi */}
-        <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-neutral-200 space-y-4">
+        <section id="location-calc-section" className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-neutral-200 space-y-4">
           <h2 className="font-bold text-lg flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-neutral-950 text-yellow-400 text-xs flex items-center justify-center font-bold">3</span>
             Jadwal & Lokasi Sesi
@@ -341,17 +347,24 @@ export default function BookingForm() {
             </div>
           </div>
 
-          <button type="button" onClick={handleCalculateLocation} disabled={locCalc.loading}
-            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-neutral-950 text-yellow-400 font-bold text-sm flex items-center justify-center gap-2 hover:bg-neutral-800">
-            {locCalc.loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MapPin className="w-4 h-4" />}
-            Hitung Jarak & Biaya Lokasi
-          </button>
+          <div className="space-y-2">
+            <button type="button" onClick={handleCalculateLocation} disabled={locCalc.loading}
+              className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-neutral-950 text-yellow-400 font-bold text-sm flex items-center justify-center gap-2 hover:bg-neutral-800">
+              {locCalc.loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MapPin className="w-4 h-4" />}
+              Hitung Jarak & Biaya Lokasi
+            </button>
+            {!locCalc.checked && (
+              <p className="text-xs text-amber-700 font-medium">
+                Wajib klik tombol di atas terlebih dahulu agar tombol pembayaran aktif.
+              </p>
+            )}
+          </div>
 
           {locCalc.error && <p className="text-xs text-red-600">{locCalc.error}</p>}
 
           {locCalc.checked && (
             <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-3.5 text-xs space-y-1.5">
-              <p className="font-bold text-green-700 flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4" /> Lokasi berhasil diverifikasi</p>
+              <p className="font-bold text-green-700 flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4" /> Lokasi berhasil diverifikasi — silakan lanjut bayar di bawah</p>
               {tier === "package_owner" && (
                 <p>Jarak dari Allogio: <b>{locCalc.distanceKm} km</b> → Transport Fee: <b>{formatRupiah(locCalc.transportFee)}</b></p>
               )}
@@ -363,14 +376,32 @@ export default function BookingForm() {
         </section>
 
         {/* Sticky Bottom Checkout Bar */}
-        <div className="fixed bottom-0 left-0 right-0 bg-neutral-950 text-white border-t-2 border-yellow-400 px-4 py-3.5 z-40">
-          <div className="max-w-3xl mx-auto flex items-center justify-between gap-4">
+        <div className="fixed bottom-0 left-0 right-0 bg-neutral-950 text-white border-t-2 border-yellow-400 z-40">
+          {!locCalc.checked && (
+            <button
+              type="button"
+              onClick={scrollToLocationCalc}
+              className="w-full bg-yellow-400/15 border-b border-yellow-400/30 px-4 py-2 text-center hover:bg-yellow-400/20 transition"
+            >
+              <span className="max-w-3xl mx-auto flex items-center justify-center gap-1.5 text-[11px] sm:text-xs font-semibold text-yellow-300">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                Klik <b>&ldquo;Hitung Jarak &amp; Biaya Lokasi&rdquo;</b> di bagian 3 dulu sebelum klik Bayar
+                <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+              </span>
+            </button>
+          )}
+          <div className="max-w-3xl mx-auto px-4 py-3.5 flex items-center justify-between gap-4">
             <div>
-              <p className="text-[11px] text-neutral-400">Total Pembayaran (Full 100%)</p>
+              <p className="text-[11px] text-neutral-400">
+                {locCalc.checked ? "Total Pembayaran (Full 100%)" : "Estimasi (Belum termasuk cek lokasi)"}
+              </p>
               <p className="text-lg sm:text-xl font-extrabold text-yellow-400">{formatRupiah(totalHarga)}</p>
             </div>
-            <button type="submit" disabled={submitting}
-              className="px-5 py-3 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-sm hover:bg-yellow-300 flex items-center gap-2 disabled:opacity-50">
+            <button
+              type="submit"
+              disabled={submitting || !locCalc.checked}
+              className="px-5 py-3 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-sm hover:bg-yellow-300 flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
               {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <QrCode className="w-4 h-4" />}
               Bayar via QRIS
             </button>

@@ -112,6 +112,7 @@ export default async function handler(req, res) {
       const newPaid = Number(booking.paid_amount || 0) + Number(payment.amount || 0);
 
       bookingPatch = {
+        package_id: meta.package_id || booking.package_id,
         package_name: meta.package_name || booking.package_name,
         harga_paket: meta.harga_paket ?? booking.harga_paket,
         durasi_menit: meta.durasi_menit ?? booking.durasi_menit,

@@ -93,6 +93,7 @@ export default async function handler(req, res) {
         link_gmaps: linkGmaps,
         tanggal_foto: tanggalFoto,
         waktu_foto: waktuFoto,
+        package_id: pkg.id,
         package_name: pkg.name,
         harga_paket: hargaPaket,
         durasi_menit: durasiMenit,
