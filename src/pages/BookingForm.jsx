@@ -204,7 +204,7 @@ export default function BookingForm() {
         <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-neutral-200 space-y-4">
           <h2 className="font-bold text-lg flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-neutral-950 text-yellow-400 text-xs flex items-center justify-center font-bold">1</span>
-            Data Diri & Wisuda
+            Data Diri &amp; Wisuda
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <input required type="text" placeholder="Nama Lengkap *" value={form.namaLengkap}
@@ -232,7 +232,7 @@ export default function BookingForm() {
         <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-neutral-200 space-y-4">
           <h2 className="font-bold text-lg flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-neutral-950 text-yellow-400 text-xs flex items-center justify-center font-bold">2</span>
-            Pilih Kategori & Paket
+            Pilih Kategori &amp; Paket
           </h2>
 
           <div className="grid grid-cols-2 gap-2 p-1 bg-neutral-100 rounded-xl">
@@ -250,7 +250,7 @@ export default function BookingForm() {
             <div className="bg-yellow-50 border border-yellow-300 text-neutral-900 px-3.5 py-2.5 rounded-xl text-xs flex items-start gap-2">
               <Sparkles className="w-4 h-4 text-yellow-600 shrink-0 mt-0.5" />
               <span>
-                Paket <b>By Owner</b> sudah termasuk <b>Dreamy Effect & Flash/Strobist</b> serta <b>Free Transport</b> area GS, BSD, Alam Sutera – Senayan. Mohon konfirmasi ketersediaan jadwal owner via WA terlebih dahulu.
+                Paket <b>By Owner</b> sudah termasuk <b>Dreamy Effect &amp; Flash/Strobist</b> serta <b>Free Transport</b> area GS, BSD, Alam Sutera – Senayan. Mohon konfirmasi ketersediaan jadwal owner via WA terlebih dahulu.
               </span>
             </div>
           ) : (
@@ -317,7 +317,7 @@ export default function BookingForm() {
         <section id="location-calc-section" className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-neutral-200 space-y-4">
           <h2 className="font-bold text-lg flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-neutral-950 text-yellow-400 text-xs flex items-center justify-center font-bold">3</span>
-            Jadwal & Lokasi Sesi
+            Jadwal &amp; Lokasi Sesi
           </h2>
 
           <div className="space-y-4">
@@ -347,16 +347,23 @@ export default function BookingForm() {
             </div>
           </div>
 
-          <div className="space-y-2">
-            <button type="button" onClick={handleCalculateLocation} disabled={locCalc.loading}
-              className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-neutral-950 text-yellow-400 font-bold text-sm flex items-center justify-center gap-2 hover:bg-neutral-800">
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={handleCalculateLocation}
+              disabled={locCalc.loading}
+              className="w-full sm:w-auto px-4 py-3 rounded-xl bg-neutral-950 text-yellow-400 font-bold text-sm flex items-center justify-center gap-2 hover:bg-neutral-800"
+            >
               {locCalc.loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MapPin className="w-4 h-4" />}
-              Hitung Jarak & Biaya Lokasi
+              Hitung Jarak &amp; Biaya Lokasi
             </button>
             {!locCalc.checked && (
-              <p className="text-xs text-amber-700 font-medium">
-                Wajib klik tombol di atas terlebih dahulu agar tombol pembayaran aktif.
-              </p>
+              <div className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <p className="leading-snug">
+                  Wajib klik tombol di atas terlebih dahulu agar tombol <b>Bayar via QRIS</b> aktif.
+                </p>
+              </div>
             )}
           </div>
 
@@ -364,7 +371,9 @@ export default function BookingForm() {
 
           {locCalc.checked && (
             <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-3.5 text-xs space-y-1.5">
-              <p className="font-bold text-green-700 flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4" /> Lokasi berhasil diverifikasi — silakan lanjut bayar di bawah</p>
+              <p className="font-bold text-green-700 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0" /> Lokasi berhasil diverifikasi — silakan lanjut bayar di bawah
+              </p>
               {tier === "package_owner" && (
                 <p>Jarak dari Allogio: <b>{locCalc.distanceKm} km</b> → Transport Fee: <b>{formatRupiah(locCalc.transportFee)}</b></p>
               )}
@@ -381,26 +390,32 @@ export default function BookingForm() {
             <button
               type="button"
               onClick={scrollToLocationCalc}
-              className="w-full bg-yellow-400/15 border-b border-yellow-400/30 px-4 py-2 text-center hover:bg-yellow-400/20 transition"
+              className="w-full bg-yellow-400/15 border-b border-yellow-400/30 px-4 py-2 hover:bg-yellow-400/20 transition"
             >
-              <span className="max-w-3xl mx-auto flex items-center justify-center gap-1.5 text-[11px] sm:text-xs font-semibold text-yellow-300">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                Klik <b>&ldquo;Hitung Jarak &amp; Biaya Lokasi&rdquo;</b> di bagian 3 dulu sebelum klik Bayar
-                <ArrowUp className="w-3.5 h-3.5 shrink-0" />
-              </span>
+              <div className="max-w-3xl mx-auto flex items-center justify-between sm:justify-center gap-2 text-left sm:text-center">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-yellow-400 shrink-0" />
+                  <span className="text-[11px] sm:text-xs font-medium text-yellow-200 leading-snug">
+                    Klik <strong className="font-bold text-yellow-400">Hitung Jarak &amp; Biaya Lokasi</strong> di bagian 3 dulu
+                  </span>
+                </div>
+                <ArrowUp className="w-4 h-4 text-yellow-400 shrink-0" />
+              </div>
             </button>
           )}
-          <div className="max-w-3xl mx-auto px-4 py-3.5 flex items-center justify-between gap-4">
-            <div>
-              <p className="text-[11px] text-neutral-400">
-                {locCalc.checked ? "Total Pembayaran (Full 100%)" : "Estimasi (Belum termasuk cek lokasi)"}
+          <div className="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] text-neutral-400 truncate">
+                {locCalc.checked ? "Total Pembayaran (Full 100%)" : "Estimasi (Belum cek lokasi)"}
               </p>
-              <p className="text-lg sm:text-xl font-extrabold text-yellow-400">{formatRupiah(totalHarga)}</p>
+              <p className="text-base sm:text-xl font-extrabold text-yellow-400 leading-tight">
+                {formatRupiah(totalHarga)}
+              </p>
             </div>
             <button
               type="submit"
               disabled={submitting || !locCalc.checked}
-              className="px-5 py-3 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-sm hover:bg-yellow-300 flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+              className="px-4 sm:px-5 py-2.5 sm:py-3 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-xs sm:text-sm hover:bg-yellow-300 flex items-center gap-1.5 sm:gap-2 shrink-0 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <QrCode className="w-4 h-4" />}
               Bayar via QRIS
