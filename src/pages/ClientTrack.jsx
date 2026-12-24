@@ -389,7 +389,7 @@ export default function ClientTrack() {
           </div>
         </div>
 
-        {/* Detail Jadwal + Tombol Reschedule & Upgrade */}
+        {/* Detail Jadwal + Tombol Reschedule, Upgrade & GDrive */}
         <div className="bg-white rounded-2xl p-5 border border-neutral-200 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
             <p className="flex items-center gap-2"><Calendar className="w-4 h-4 text-neutral-500" /> <b>{booking.tanggal_foto}</b></p>
@@ -415,7 +415,7 @@ export default function ClientTrack() {
             {!canEdit && <span className="text-[11px] text-neutral-400 self-center">Perubahan jadwal terkunci (maksimal H-3).</span>}
           </div>
 
-          {booking.gdrive_folder_url && (
+          {booking.booking_status === "COMPLETED" && booking.gdrive_folder_url ? (
             <a
               href={booking.gdrive_folder_url}
               target="_blank"
@@ -424,6 +424,11 @@ export default function ClientTrack() {
             >
               <ExternalLink className="w-4 h-4" /> Buka Google Drive Hasil Foto Final
             </a>
+          ) : !isCancelled && (
+            <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-neutral-100 text-neutral-500 text-xs font-semibold border border-neutral-200 cursor-not-allowed">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>Link Google Drive hasil foto final akan terbuka otomatis setelah status <b>Selesai</b>.</span>
+            </div>
           )}
         </div>
 
