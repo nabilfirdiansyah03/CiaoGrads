@@ -5,6 +5,14 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY
 );
 
+function getDaysUntilSession(tanggalFoto) {
+  const [y, m, d] = String(tanggalFoto).split("-").map(Number);
+  const nowWib = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Jakarta" }));
+  const todayUtc = Date.UTC(nowWib.getFullYear(), nowWib.getMonth(), nowWib.getDate());
+  const sessionUtc = Date.UTC(y, m - 1, d);
+  return Math.round((sessionUtc - todayUtc) / 86400000);
+}
+
 async function createMidtransQris(orderId, amount, booking) {
   const chargeUrl =
     process.env.MIDTRANS_IS_PRODUCTION === "true"
@@ -194,13 +202,52 @@ export default async function handler(req, res) {
       });
     }
 
-    // Validasi H-3 untuk Reschedule & Upgrade Paket
-    const diffDays = Math.ceil((new Date(booking.tanggal_foto) - new Date()) / 86400000);
+    // Validasi H-3 (WIB) untuk Cancel/Refund, Reschedule & Upgrade Paket
+    const diffDays = getDaysUntilSession(booking.tanggal_foto);
     if (diffDays < 3 || ["COMPLETED", "CANCELLED"].includes(booking.booking_status)) {
-      return res.status(400).json({ error: "Perubahan hanya dapat dilakukan maksimal H-3 sebelum sesi." });
+      return res.status(400).json({
+        error:
+          action === "CANCEL_REFUND"
+            ? "Pengajuan cancel/refund sudah ditutup (non-refundable mulai H-2 sebelum sesi)."
+            : "Perubahan hanya dapat dilakukan maksimal H-3 sebelum sesi."
+      });
     }
 
-    // 3. RESCHEDULE -> BUAT QRIS DULU
+    // 3. CANCEL & PENGAJUAN REFUND MANUAL (50% DARI YANG DIBAYAR, TANPA AUTO-GCAL)
+    if (action === "CANCEL_REFUND") {
+      const bank = String(payload?.bank || "").trim();
+      const accountNumber = String(payload?.accountNumber || "").trim();
+      const accountName = String(payload?.accountName || "").trim();
+
+      if (!bank || !accountNumber || !accountName) {
+        return res.status(400).json({
+          error: "Nama bank, nomor rekening tujuan, dan nama pemilik rekening wajib diisi."
+        });
+      }
+
+      const paidAmount = Number(booking.paid_amount || 0);
+      const refundAmount = Math.floor(paidAmount * 0.5);
+
+      const { data: updated, error } = await supabase
+        .from("bookings")
+        .update({
+          booking_status: "CANCELLED",
+          refund_status: paidAmount > 0 ? "REQUESTED" : null,
+          refund_bank: bank,
+          refund_account_number: accountNumber,
+          refund_account_name: accountName,
+          refund_amount: refundAmount,
+          refund_requested_at: new Date().toISOString()
+        })
+        .eq("id", booking.id)
+        .select()
+        .single();
+
+      if (error) throw error;
+      return res.status(200).json({ ok: true, booking: updated });
+    }
+
+    // 4. RESCHEDULE -> BUAT QRIS DULU
     if (action === "RESCHEDULE") {
       const rescheduleFeeAdd = 150000;
       const newTransport = Number(payload.transportFee ?? booking.transport_fee ?? 0);
@@ -240,7 +287,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // 4. UPGRADE PAKET -> BUAT QRIS SELISIH HARGA DULU
+    // 5. UPGRADE PAKET -> BUAT QRIS SELISIH HARGA DULU
     if (action === "UPGRADE_PACKAGE") {
       const { data: newPkg, error: pkgErr } = await supabase
         .from("pricing_config")

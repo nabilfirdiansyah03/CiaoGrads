@@ -5,7 +5,7 @@ import {
   CheckCircle2, Check, Clock, Calendar, MapPin, CreditCard, RefreshCw,
   ArrowUpCircle, Image as ImageIcon, Loader2, Lock, X, XCircle,
   ExternalLink, AlertTriangle, Info, ChevronLeft, ChevronRight, ZoomIn,
-  Sparkles, Scissors, ShoppingBag, Plus, Minus, HardDrive, Layers, Star
+  Sparkles, Scissors, ShoppingBag, Plus, Minus, HardDrive, Ban
 } from "lucide-react";
 import { supabase, formatRupiah } from "../lib/supabase";
 import LocationPicker from "../components/LocationPicker";
@@ -33,6 +33,23 @@ const STATUS_LABELS = {
 
 const PAGE_SIZE = 24;
 
+function getDaysUntilSession(tanggalFoto) {
+  const [y, m, d] = String(tanggalFoto).split("-").map(Number);
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const sessionUtc = Date.UTC(y, m - 1, d);
+  return Math.round((sessionUtc - todayUtc) / 86400000);
+}
+
+function formatDateID(dateStr) {
+  if (!dateStr) return "-";
+  return new Date(dateStr).toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "long",
+    year: "numeric"
+  });
+}
+
 export default function ClientTrack() {
   const { code } = useParams();
   const [booking, setBooking] = useState(null);
@@ -45,23 +62,25 @@ export default function ClientTrack() {
   // Modal States
   const [qrisModal, setQrisModal] = useState(null);
   const [editModal, setEditModal] = useState(null); // 'reschedule' | 'upgrade'
+  const [cancelModal, setCancelModal] = useState(false);
   const [addonModal, setAddonModal] = useState(false);
   const [confirmPhotoModal, setConfirmPhotoModal] = useState(false);
   const [lightboxPhotoName, setLightboxPhotoName] = useState(null);
 
-  // Form Reschedule, Upgrade & Additional Services
+  // Form Reschedule, Upgrade, Cancel/Refund & Additional Services
   const [resForm, setResForm] = useState({
     tanggalFoto: "", waktuFoto: "", namaLokasi: "", linkGmaps: "", lat: null, lng: null
   });
   const [upgradePkgId, setUpgradePkgId] = useState("");
+  const [refundForm, setRefundForm] = useState({ bank: "", accountNumber: "", accountName: "" });
   const [addonCart, setAddonCart] = useState({});
   const [actionLoading, setActionLoading] = useState(false);
 
   // Proofing Photo Selection (Tone, Removal, Retouch)
   const [selectedFiles, setSelectedFiles] = useState([]);
-  const [removalMap, setRemovalMap] = useState({}); // { [fileName]: note }
-  const [retouchMap, setRetouchMap] = useState({}); // { [fileName]: note }
-  const [photoFilter, setPhotoFilter] = useState("ALL"); // ALL | SELECTED | REMOVAL | RETOUCH
+  const [removalMap, setRemovalMap] = useState({});
+  const [retouchMap, setRetouchMap] = useState({});
+  const [photoFilter, setPhotoFilter] = useState("ALL");
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const hydrateBooking = (b) => {
@@ -122,7 +141,7 @@ export default function ClientTrack() {
     }
   };
 
-  // Polling QRIS (Reschedule, Upgrade Paket, Additional Services, maupun Pelunasan lama)
+  // Polling QRIS
   useEffect(() => {
     if (!qrisModal) return;
     const t = setInterval(async () => {
@@ -153,7 +172,6 @@ export default function ClientTrack() {
     return () => clearInterval(t);
   }, [qrisModal, code]);
 
-  // Hitung Kuota
   const photos = booking?.photos || [];
   const baseToneQuota = booking?.is_by_owner ? 40 : 30;
   const maxToneQuota = baseToneQuota + Number(booking?.extra_tone_quota || 0);
@@ -203,10 +221,22 @@ export default function ClientTrack() {
   }
 
   const isCancelled = booking.booking_status === "CANCELLED";
+  const isCompleted = booking.booking_status === "COMPLETED";
   const sisaBayar = Math.max(0, Number(booking.total_harga || 0) - Number(booking.paid_amount || 0));
-  const diffDays = Math.ceil((new Date(booking.tanggal_foto) - new Date()) / 86400000);
-  const canEdit = diffDays >= 3 && !["COMPLETED", "CANCELLED"].includes(booking.booking_status);
+  const diffDays = getDaysUntilSession(booking.tanggal_foto);
+  const canEdit = diffDays >= 3 && !isCompleted && !isCancelled;
+  const canCancelRefund = diffDays >= 3 && Number(booking.paid_amount || 0) > 0 && !isCompleted && !isCancelled;
+  const isNonRefundableWindow = diffDays < 3 && !isCompleted && !isCancelled;
   const isH2Warning = !isCancelled && sisaBayar > 0 && diffDays <= 2;
+  const estimasiRefund = Math.floor(Number(booking.paid_amount || 0) * 0.5);
+
+  // Hitung estimasi batas H+7 refund
+  const refundDeadlineText = (() => {
+    if (!booking.refund_requested_at) return null;
+    const d = new Date(booking.refund_requested_at);
+    d.setDate(d.getDate() + 7);
+    return formatDateID(d.toISOString());
+  })();
 
   // Hitung tanggal kedaluwarsa GDrive (1 bulan atau 2 tahun dari completed_at)
   const gdriveExpiryText = (() => {
@@ -218,11 +248,13 @@ export default function ClientTrack() {
     const exp = new Date(booking.completed_at);
     if (booking.has_2year_storage) exp.setFullYear(exp.getFullYear() + 2);
     else exp.setDate(exp.getDate() + 30);
-    return `Tersedia hingga ${exp.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })} (${booking.has_2year_storage ? "2 Tahun" : "1 Bulan"})`;
+    return `Tersedia hingga ${formatDateID(exp.toISOString())} (${booking.has_2year_storage ? "2 Tahun" : "1 Bulan"})`;
   })();
 
   const paymentBadge = isCancelled
-    ? { label: "DIBATALKAN", cls: "bg-red-500 text-white" }
+    ? booking.refund_status === "REFUNDED"
+      ? { label: "SUDAH DI-REFUND", cls: "bg-green-500 text-white" }
+      : { label: "DIBATALKAN", cls: "bg-red-500 text-white" }
     : booking.payment_status === "PAID_FULL"
     ? { label: "LUNAS", cls: "bg-green-500 text-white" }
     : booking.payment_status === "DP_PAID"
@@ -234,7 +266,6 @@ export default function ClientTrack() {
     if (booking.photo_selection_locked || booking.has_all_tone_edit) return;
     if (selectedFiles.includes(fileName)) {
       setSelectedFiles((prev) => prev.filter((f) => f !== fileName));
-      // Hapus juga tanda removal & retouch jika batal pilih tone edit
       setRemovalMap((prev) => {
         if (prev[fileName] === undefined) return prev;
         const next = { ...prev };
@@ -259,7 +290,6 @@ export default function ClientTrack() {
     }
   };
 
-  // Toggle Object Removal (termasuk dalam Tone Edit)
   const toggleRemovalPhoto = (fileName) => {
     if (booking.photo_selection_locked) return;
     if (removalMap[fileName] !== undefined) {
@@ -271,7 +301,6 @@ export default function ClientTrack() {
       return;
     }
 
-    // Pastikan foto masuk dalam pilihan Tone Edit dulu
     if (!booking.has_all_tone_edit && !selectedFiles.includes(fileName)) {
       if (selectedFiles.length >= maxToneQuota) {
         setNotice({
@@ -293,7 +322,6 @@ export default function ClientTrack() {
     setRemovalMap((prev) => ({ ...prev, [fileName]: "" }));
   };
 
-  // Toggle Detail Retouch
   const toggleRetouchPhoto = (fileName) => {
     if (booking.photo_selection_locked) return;
     if (retouchMap[fileName] !== undefined) {
@@ -328,7 +356,6 @@ export default function ClientTrack() {
     setRetouchMap((prev) => ({ ...prev, [fileName]: "" }));
   };
 
-  // Cart Additional Services
   const isPostAddonOwned = (id) => {
     if (id === "ap-gdrive2y") return Boolean(booking.has_2year_storage);
     if (id === "ap-carousel") return Boolean(booking.has_carousel_edit);
@@ -396,6 +423,34 @@ export default function ClientTrack() {
       }).then((r) => r.json());
       if (res.error) throw new Error(res.error);
       setQrisModal({ ...res, paymentType: "PELUNASAN", prevPaidAmount: booking.paid_amount });
+    } catch (err) {
+      setNotice({ type: "error", text: err.message });
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleCancelRefund = async (e) => {
+    e.preventDefault();
+    setActionLoading(true);
+    try {
+      const res = await fetch("/api/client-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bookingCode: booking.booking_code,
+          action: "CANCEL_REFUND",
+          payload: refundForm
+        })
+      }).then((r) => r.json());
+      if (res.error) throw new Error(res.error);
+
+      hydrateBooking(res.booking);
+      setCancelModal(false);
+      setNotice({
+        type: "success",
+        text: "Pengajuan pembatalan & refund berhasil dikirim. Dana refund 50% akan ditransfer manual oleh admin maksimal H+7 dari tanggal pengajuan."
+      });
     } catch (err) {
       setNotice({ type: "error", text: err.message });
     } finally {
@@ -529,7 +584,7 @@ export default function ClientTrack() {
           <div className="flex items-start gap-2.5 text-amber-900">
             <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
             <p className="text-xs leading-relaxed">
-              <b>Harap refresh ulang halaman</b> atau klik tombol <b>Refresh Data</b> secara berkala agar status terbaru, kuota tambahan, dan galeri foto muncul.
+              <b>Harap refresh ulang halaman</b> atau klik tombol <b>Refresh Data</b> secara berkala agar status terbaru, status refund, dan galeri foto muncul.
             </p>
           </div>
           <button
@@ -555,16 +610,58 @@ export default function ClientTrack() {
           </div>
         )}
 
-        {/* Progress Bar */}
+        {/* Progress Bar / Status Cancel & Refund */}
         <div className="bg-white rounded-2xl p-5 border border-neutral-200">
           {isCancelled ? (
-            <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-red-700">
-              <XCircle className="w-5 h-5 shrink-0" />
-              <div>
-                <p className="font-extrabold text-sm">Booking Dibatalkan</p>
-                <p className="text-xs text-red-600 mt-0.5">
-                  Pesanan ini telah dibatalkan. Silakan hubungi admin CiaoGrads jika ada pertanyaan.
-                </p>
+            <div className="space-y-3">
+              <div className={`flex items-start gap-3 rounded-xl border p-4 ${
+                booking.refund_status === "REFUNDED"
+                  ? "border-green-200 bg-green-50 text-green-800"
+                  : "border-red-200 bg-red-50 text-red-700"
+              }`}>
+                {booking.refund_status === "REFUNDED" ? (
+                  <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-green-600" />
+                ) : (
+                  <XCircle className="w-5 h-5 shrink-0 mt-0.5" />
+                )}
+                <div className="space-y-1.5 text-xs">
+                  <p className="font-extrabold text-sm">
+                    {booking.refund_status === "REFUNDED"
+                      ? "Booking Dibatalkan — Dana Sudah Di-refund"
+                      : booking.refund_status === "REQUESTED"
+                      ? "Booking Dibatalkan — Pengajuan Refund Sedang Diproses"
+                      : "Booking Dibatalkan"}
+                  </p>
+
+                  {booking.refund_status === "REQUESTED" && (
+                    <p className="leading-relaxed">
+                      Pengajuan refund sebesar <b>{formatRupiah(booking.refund_amount)}</b> (50%) telah diterima.
+                      Pengembalian dana akan ditransfer manual oleh admin <b>maksimal H+7 dari tanggal pengajuan</b>
+                      {refundDeadlineText ? ` (estimasi paling lambat ${refundDeadlineText})` : ""}.
+                    </p>
+                  )}
+
+                  {booking.refund_status === "REFUNDED" && (
+                    <p className="leading-relaxed">
+                      Dana refund sebesar <b>{formatRupiah(booking.refund_amount)}</b> telah ditransfer oleh admin
+                      {booking.refunded_at ? ` pada ${formatDateID(booking.refunded_at)}` : ""}. Silakan cek mutasi rekening tujuan kamu.
+                    </p>
+                  )}
+
+                  {!booking.refund_status && (
+                    <p>Pesanan ini telah dibatalkan. Silakan hubungi admin CiaoGrads jika ada pertanyaan.</p>
+                  )}
+
+                  {booking.refund_account_number && (
+                    <div className="mt-2 pt-2 border-t border-current/15 space-y-0.5">
+                      <p><b>Rekening Tujuan:</b> {booking.refund_bank} — {booking.refund_account_number}</p>
+                      <p><b>Atas Nama:</b> {booking.refund_account_name}</p>
+                      {booking.refund_requested_at && (
+                        <p><b>Tanggal Pengajuan:</b> {formatDateID(booking.refund_requested_at)}</p>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           ) : (
@@ -578,8 +675,8 @@ export default function ClientTrack() {
               <div className="overflow-x-auto pb-1">
                 <div className="grid grid-cols-7 min-w-[540px] gap-1 text-center">
                   {STEPS.map((step, idx) => {
-                    const isDone = currentStepIdx > idx || booking.booking_status === "COMPLETED";
-                    const isActive = currentStepIdx === idx && booking.booking_status !== "COMPLETED";
+                    const isDone = currentStepIdx > idx || isCompleted;
+                    const isActive = currentStepIdx === idx && !isCompleted;
                     const reached = isDone || isActive;
 
                     return (
@@ -616,7 +713,11 @@ export default function ClientTrack() {
               </p>
               <p className="text-lg font-extrabold">
                 {isCancelled
-                  ? "Pesanan Dibatalkan"
+                  ? booking.refund_status === "REFUNDED"
+                    ? `Dana Refund Terkirim: ${formatRupiah(booking.refund_amount)}`
+                    : booking.refund_status === "REQUESTED"
+                    ? `Menunggu Transfer Refund: ${formatRupiah(booking.refund_amount)}`
+                    : "Pesanan Dibatalkan"
                   : sisaBayar > 0
                   ? `Sisa Tagihan: ${formatRupiah(sisaBayar)}`
                   : "Pembayaran Lunas (100%)"}
@@ -662,7 +763,7 @@ export default function ClientTrack() {
           )}
         </div>
 
-        {/* Detail Jadwal + Tombol Reschedule, Upgrade & GDrive */}
+        {/* Detail Jadwal + Tombol Reschedule, Upgrade, Cancel/Refund & GDrive */}
         <div className="bg-white rounded-2xl p-5 border border-neutral-200 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
             <p className="flex items-center gap-2"><Calendar className="w-4 h-4 text-neutral-500" /> <b>{booking.tanggal_foto}</b></p>
@@ -670,50 +771,72 @@ export default function ClientTrack() {
             <p className="flex items-center gap-2 sm:col-span-2"><MapPin className="w-4 h-4 text-neutral-500" /> <b>{booking.nama_lokasi}</b></p>
           </div>
 
-          <div className="flex flex-wrap gap-2.5 pt-2 border-t border-neutral-100">
-            <button
-              disabled={!canEdit}
-              onClick={() => setEditModal("reschedule")}
-              className="px-4 py-2 rounded-xl border border-neutral-950 text-xs font-bold flex items-center gap-1.5 hover:bg-neutral-100 disabled:opacity-40"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Reschedule (+150K)
-            </button>
-            <button
-              disabled={!canEdit}
-              onClick={() => setEditModal("upgrade")}
-              className="px-4 py-2 rounded-xl bg-yellow-400 text-neutral-950 text-xs font-bold flex items-center gap-1.5 hover:bg-yellow-300 disabled:opacity-40"
-            >
-              <ArrowUpCircle className="w-3.5 h-3.5" /> Upgrade Paket
-            </button>
-            {!canEdit && <span className="text-[11px] text-neutral-400 self-center">Perubahan jadwal terkunci (maksimal H-3).</span>}
-          </div>
-
-          <div className="space-y-2 pt-1">
-            {booking.booking_status === "COMPLETED" && booking.gdrive_folder_url ? (
-              <a
-                href={booking.gdrive_folder_url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-green-600 text-white text-xs font-bold hover:bg-green-700"
-              >
-                <ExternalLink className="w-4 h-4" /> Buka Google Drive Hasil Foto Final
-              </a>
-            ) : !isCancelled && (
-              <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-neutral-100 text-neutral-500 text-xs font-semibold border border-neutral-200 cursor-not-allowed">
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>Link Google Drive hasil foto final akan terbuka otomatis setelah status <b>Selesai</b>.</span>
+          {!isCancelled && !isCompleted && (
+            <div className="space-y-2 pt-2 border-t border-neutral-100">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  disabled={!canEdit}
+                  onClick={() => setEditModal("reschedule")}
+                  className="px-3.5 py-2 rounded-xl border border-neutral-950 text-xs font-bold flex items-center gap-1.5 hover:bg-neutral-100 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Reschedule (+150K)
+                </button>
+                <button
+                  disabled={!canEdit}
+                  onClick={() => setEditModal("upgrade")}
+                  className="px-3.5 py-2 rounded-xl bg-yellow-400 text-neutral-950 text-xs font-bold flex items-center gap-1.5 hover:bg-yellow-300 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" /> Upgrade Paket
+                </button>
+                <button
+                  type="button"
+                  disabled={!canCancelRefund}
+                  onClick={() => setCancelModal(true)}
+                  className="px-3.5 py-2 rounded-xl border border-red-600 text-red-600 text-xs font-bold flex items-center gap-1.5 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  {isNonRefundableWindow ? "Cancel / Refund (Non-Refundable)" : "Cancel / Ajukan Refund"}
+                </button>
               </div>
-            )}
-            <p className="text-[11px] text-neutral-500 flex items-center gap-1.5">
-              <HardDrive className="w-3.5 h-3.5 shrink-0" /> {gdriveExpiryText}
-            </p>
-          </div>
+              {isNonRefundableWindow ? (
+                <p className="text-[11px] text-red-600 font-medium">
+                  Sudah memasuki H-2 sebelum sesi: reschedule, upgrade, dan pembatalan/refund terkunci (<b>Non-Refundable</b>).
+                </p>
+              ) : (
+                <p className="text-[11px] text-neutral-400">
+                  Perubahan jadwal &amp; pengajuan cancel/refund (50% refund policy) berlaku maksimal H-3 sebelum sesi foto.
+                </p>
+              )}
+            </div>
+          )}
+
+          {!isCancelled && (
+            <div className="space-y-2 pt-1">
+              {isCompleted && booking.gdrive_folder_url ? (
+                <a
+                  href={booking.gdrive_folder_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-green-600 text-white text-xs font-bold hover:bg-green-700"
+                >
+                  <ExternalLink className="w-4 h-4" /> Buka Google Drive Hasil Foto Final
+                </a>
+              ) : (
+                <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-neutral-100 text-neutral-500 text-xs font-semibold border border-neutral-200 cursor-not-allowed">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>Link Google Drive hasil foto final akan terbuka otomatis setelah status <b>Selesai</b>.</span>
+                </div>
+              )}
+              <p className="text-[11px] text-neutral-500 flex items-center gap-1.5">
+                <HardDrive className="w-3.5 h-3.5 shrink-0" /> {gdriveExpiryText}
+              </p>
+            </div>
+          )}
         </div>
 
-        {/* Galeri Pilih Foto (Optimasi 60+ Foto, Kuota Tone/Removal/Retouch) */}
-        {photos.length > 0 && (
+        {/* Galeri Pilih Foto */}
+        {!isCancelled && photos.length > 0 && (
           <div className="bg-white rounded-2xl p-4 sm:p-5 border border-neutral-200 space-y-4">
-            {/* Header Galeri */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="font-extrabold text-base flex items-center gap-2">
@@ -723,18 +846,15 @@ export default function ClientTrack() {
                   Klik foto untuk <b>zoom fullscreen &amp; tandai Object Removal / Detail Retouch</b>.
                 </p>
               </div>
-              {!isCancelled && (
-                <button
-                  type="button"
-                  onClick={() => setAddonModal(true)}
-                  className="px-3.5 py-2 rounded-xl border border-neutral-950 text-neutral-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-neutral-100 shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Tambah Kuota / Add-on
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setAddonModal(true)}
+                className="px-3.5 py-2 rounded-xl border border-neutral-950 text-neutral-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-neutral-100 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" /> Tambah Kuota / Add-on
+              </button>
             </div>
 
-            {/* Ringkasan Kuota yang Jelas (Mobile Friendly) */}
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               <div className="rounded-xl bg-neutral-950 text-white p-3">
                 <p className="text-[10px] text-neutral-400 font-semibold uppercase">Tone Edit</p>
@@ -768,7 +888,6 @@ export default function ClientTrack() {
               </div>
             </div>
 
-            {/* Filter Tab Cepat + Tombol Kirim */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                 {[
@@ -810,7 +929,6 @@ export default function ClientTrack() {
               )}
             </div>
 
-            {/* Grid Foto (Ringan: sz=w400 + Load More) */}
             {visiblePhotos.length === 0 ? (
               <div className="py-10 text-center text-xs text-neutral-500 bg-neutral-50 rounded-xl border border-dashed">
                 Belum ada foto di kategori ini.
@@ -838,13 +956,9 @@ export default function ClientTrack() {
                         draggable={false}
                         className="w-full aspect-[4/5] object-cover pointer-events-none"
                       />
-
-                      {/* Watermark tipis */}
                       <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                         <span className="text-white/25 font-extrabold text-xs sm:text-sm -rotate-12 tracking-widest">CIAOGRADS</span>
                       </div>
-
-                      {/* Badge Kiri Atas (Zoom + Tag Removal/Retouch) */}
                       <div className="absolute top-2 left-2 flex flex-col gap-1 pointer-events-none">
                         <span className="w-6 h-6 rounded-full bg-black/55 text-white flex items-center justify-center">
                           <ZoomIn className="w-3 h-3" />
@@ -860,8 +974,6 @@ export default function ClientTrack() {
                           </span>
                         )}
                       </div>
-
-                      {/* Tombol Centang Cepat Tone Edit (Pojok Kanan Atas) */}
                       {!booking.photo_selection_locked && !booking.has_all_tone_edit && (
                         <button
                           type="button"
@@ -879,7 +991,6 @@ export default function ClientTrack() {
                           {picked && <Check className="w-4 h-4 stroke-[3]" />}
                         </button>
                       )}
-
                       <div className="absolute bottom-0 inset-x-0 bg-black/75 text-white px-2 py-1.5 flex items-center justify-between text-[10px] sm:text-[11px]">
                         <span className="truncate">{p.name}</span>
                         {picked && <CheckCircle2 className="w-3.5 h-3.5 text-yellow-400 shrink-0 ml-1" />}
@@ -890,7 +1001,6 @@ export default function ClientTrack() {
               </div>
             )}
 
-            {/* Tombol Load More agar 60+ foto tetap mulus di HP */}
             {visibleCount < filteredPhotos.length && (
               <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                 <button
@@ -913,13 +1023,91 @@ export default function ClientTrack() {
         )}
       </div>
 
+      {/* Modal Cancel & Pengajuan Refund */}
+      {cancelModal && (
+        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 relative my-auto">
+            <button onClick={() => setCancelModal(false)} className="absolute top-4 right-4 text-neutral-400">
+              <X className="w-5 h-5" />
+            </button>
+            <form onSubmit={handleCancelRefund} className="space-y-3.5">
+              <div>
+                <span className="inline-block bg-red-100 text-red-700 text-[11px] font-extrabold px-2.5 py-0.5 rounded-full">
+                  50% REFUND POLICY (MAKS. H-3)
+                </span>
+                <h3 className="font-extrabold text-lg mt-1.5">Ajukan Pembatalan &amp; Refund</h3>
+              </div>
+
+              <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 text-xs text-red-900 space-y-1">
+                <p>Nominal refund yang akan diterima (50%): <b className="text-sm">{formatRupiah(estimasiRefund)}</b></p>
+                <p>Pengembalian dana ditransfer manual oleh admin <b>maksimal H+7</b> dari tanggal pengajuan.</p>
+                <p className="text-red-700 font-semibold">Perhatian: Pembatalan bersifat permanen dan tidak bisa dibatalkan kembali.</p>
+              </div>
+
+              <div className="space-y-2.5">
+                <div>
+                  <label className="text-xs font-bold text-neutral-700 block mb-1">Nama Bank / E-Wallet Tujuan *</label>
+                  <input
+                    required
+                    type="text"
+                    placeholder="Contoh: BCA / Mandiri / BNI / BRI / SeaBank"
+                    value={refundForm.bank}
+                    onChange={(e) => setRefundForm({ ...refundForm, bank: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-sm focus:border-neutral-950 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-neutral-700 block mb-1">Nomor Rekening Tujuan *</label>
+                  <input
+                    required
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="Masukkan nomor rekening"
+                    value={refundForm.accountNumber}
+                    onChange={(e) => setRefundForm({ ...refundForm, accountNumber: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-sm focus:border-neutral-950 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-neutral-700 block mb-1">Nama Pemilik Rekening *</label>
+                  <input
+                    required
+                    type="text"
+                    placeholder="Sesuai nama di buku tabungan / m-banking"
+                    value={refundForm.accountName}
+                    onChange={(e) => setRefundForm({ ...refundForm, accountName: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border text-sm focus:border-neutral-950 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCancelModal(false)}
+                  className="flex-1 py-2.5 rounded-xl border text-xs font-bold"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={actionLoading}
+                  className="flex-1 py-2.5 rounded-xl bg-red-600 text-white font-extrabold text-xs hover:bg-red-700 disabled:opacity-50"
+                >
+                  {actionLoading ? "Memproses..." : "Konfirmasi Cancel & Refund"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Fullscreen Lightbox Zoom + Kontrol Tone, Removal & Retouch */}
       {activeLightboxPhoto && (
         <div
           className="fixed inset-0 bg-black/95 z-50 flex flex-col justify-between select-none"
           onContextMenu={(e) => e.preventDefault()}
         >
-          {/* Top Bar */}
           <div className="flex items-center justify-between gap-3 px-4 py-3 text-white bg-black/70 shrink-0">
             <div className="min-w-0">
               <p className="text-xs font-bold truncate">{activeLightboxPhoto.name}</p>
@@ -937,7 +1125,6 @@ export default function ClientTrack() {
             </button>
           </div>
 
-          {/* Gambar Fullscreen + Navigasi Kiri/Kanan */}
           <div className="relative flex-1 flex items-center justify-center px-2 sm:px-12 overflow-hidden min-h-0">
             {filteredPhotos.length > 1 && (
               <button
@@ -982,7 +1169,6 @@ export default function ClientTrack() {
             )}
           </div>
 
-          {/* Bottom Control Panel (Mobile Friendly) */}
           <div className="px-4 py-3.5 bg-neutral-950/95 border-t border-white/10 space-y-2.5 shrink-0">
             {booking.photo_selection_locked ? (
               <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-neutral-300">
@@ -1001,7 +1187,6 @@ export default function ClientTrack() {
             ) : (
               <div className="max-w-lg mx-auto space-y-2">
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  {/* Tombol Tone Edit */}
                   {booking.has_all_tone_edit ? (
                     <span className="px-3.5 py-2 rounded-xl bg-yellow-400/20 border border-yellow-400 text-yellow-300 text-xs font-bold inline-flex items-center gap-1.5">
                       <CheckCircle2 className="w-4 h-4" /> All Tone Edit Aktif
@@ -1021,7 +1206,6 @@ export default function ClientTrack() {
                     </button>
                   )}
 
-                  {/* Tombol Object Removal */}
                   <button
                     type="button"
                     onClick={() => toggleRemovalPhoto(activeLightboxPhoto.name)}
@@ -1035,7 +1219,6 @@ export default function ClientTrack() {
                     Removal ({removalNames.length}/{maxRemovalQuota})
                   </button>
 
-                  {/* Tombol Detail Retouch */}
                   <button
                     type="button"
                     onClick={() => toggleRetouchPhoto(activeLightboxPhoto.name)}
@@ -1052,7 +1235,6 @@ export default function ClientTrack() {
                   </button>
                 </div>
 
-                {/* Input Catatan Opsional untuk Removal / Retouch */}
                 {removalMap[activeLightboxPhoto.name] !== undefined && (
                   <input
                     type="text"
@@ -1081,7 +1263,7 @@ export default function ClientTrack() {
         </div>
       )}
 
-      {/* Modal Additional Services (Langsung Bayar QRIS) */}
+      {/* Modal Additional Services */}
       {addonModal && (
         <div className="fixed inset-0 bg-black/75 z-50 flex items-end sm:items-center justify-center sm:p-4">
           <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-lg w-full max-h-[88vh] flex flex-col overflow-hidden">
@@ -1257,7 +1439,7 @@ export default function ClientTrack() {
         </div>
       )}
 
-      {/* Modal QRIS (Additional Services / Reschedule / Upgrade / Pelunasan) */}
+      {/* Modal QRIS */}
       {qrisModal && (
         <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-6 text-center space-y-4 relative">
