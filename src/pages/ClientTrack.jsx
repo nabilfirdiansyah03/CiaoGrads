@@ -1125,21 +1125,8 @@ export default function ClientTrack() {
             </button>
           </div>
 
-          <div className="relative flex-1 flex items-center justify-center px-2 sm:px-12 overflow-hidden min-h-0">
-            {filteredPhotos.length > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const prevIdx = (activeLightboxIdx - 1 + filteredPhotos.length) % filteredPhotos.length;
-                  setLightboxPhotoName(filteredPhotos[prevIdx].name);
-                }}
-                aria-label="Foto sebelumnya"
-                className="absolute left-2 sm:left-4 z-10 w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-            )}
-
+          {/* Area Gambar Fullscreen (Tanpa Tombol Arrow) */}
+          <div className="relative flex-1 flex items-center justify-center px-3 overflow-hidden min-h-0">
             <div className="relative max-w-full max-h-full flex items-center justify-center py-2">
               <img
                 src={`https://drive.google.com/thumbnail?id=${activeLightboxPhoto.id}&sz=w1600`}
@@ -1153,20 +1140,6 @@ export default function ClientTrack() {
                 </span>
               </div>
             </div>
-
-            {filteredPhotos.length > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const nextIdx = (activeLightboxIdx + 1) % filteredPhotos.length;
-                  setLightboxPhotoName(filteredPhotos[nextIdx].name);
-                }}
-                aria-label="Foto berikutnya"
-                className="absolute right-2 sm:right-4 z-10 w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center"
-              >
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            )}
           </div>
 
           <div className="px-4 py-3.5 bg-neutral-950/95 border-t border-white/10 space-y-2.5 shrink-0">

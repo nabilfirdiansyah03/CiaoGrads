@@ -34,6 +34,7 @@ export default function AdminDashboard() {
   const [newExpense, setNewExpense] = useState({ tanggal: new Date().toISOString().slice(0, 10), kategori: "Operasional", keterangan: "", nominal: "" });
 
   const [toast, setToast] = useState("");
+  const [copiedKey, setCopiedKey] = useState("");
   const [syncingId, setSyncingId] = useState(null);
   const [refundLoading, setRefundLoading] = useState(false);
 
@@ -125,16 +126,49 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleCopyLightroom = (files, label = "Tone Edit") => {
-    const names = (files || []).map((f) => (typeof f === "string" ? f : f.name));
-    const text = names.map((f) => f.replace(/\.[^/.]+$/, "")).join(", ");
-    navigator.clipboard.writeText(text);
-    showToast(`Daftar ${label} disalin untuk filter Lightroom!`);
+  const copyToClipboard = async (text) => {
+    const str = String(text || "");
+    if (!str) return false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(str);
+        return true;
+      }
+    } catch {}
+
+    // Fallback jika Clipboard API diblokir browser
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = str;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      return ok;
+    } catch {
+      return false;
+    }
   };
 
-  const handleCopyText = (text, label) => {
-    navigator.clipboard.writeText(text);
-    showToast(`${label} disalin!`);
+  const handleCopyLightroom = async (files, label = "Tone Edit") => {
+    const names = (files || []).map((f) => (typeof f === "string" ? f : f.name));
+    const text = names.map((f) => f.replace(/\.[^/.]+$/, "")).join(", ");
+    const ok = await copyToClipboard(text);
+    showToast(ok ? `Daftar ${label} disalin untuk filter Lightroom!` : "Gagal menyalin otomatis.");
+  };
+
+  const handleCopyText = async (text, label, key = "rek") => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 2000);
+      showToast(`${label} disalin!`);
+    } else {
+      showToast("Gagal menyalin otomatis. Silakan salin manual.");
+    }
   };
 
   const handleAddExpense = async (e) => {
@@ -192,7 +226,7 @@ export default function AdminDashboard() {
   return (
     <div className="min-h-screen bg-neutral-50 pb-16">
       {toast && (
-        <div className="fixed top-4 right-4 z-50 bg-neutral-950 text-yellow-400 px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg flex items-center gap-2">
+        <div className="fixed top-4 right-4 z-[100] bg-neutral-950 text-yellow-400 px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg flex items-center gap-2">
           <Check className="w-4 h-4" /> {toast}
         </div>
       )}
@@ -385,10 +419,17 @@ export default function AdminDashboard() {
                       <p><b>No. Rekening:</b> <span className="font-mono font-bold">{selectedBooking.refund_account_number}</span></p>
                       <button
                         type="button"
-                        onClick={() => handleCopyText(selectedBooking.refund_account_number, "Nomor rekening")}
-                        className="px-2 py-1 rounded bg-neutral-950 text-yellow-400 text-[10px] font-bold inline-flex items-center gap-1"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCopyText(selectedBooking.refund_account_number, "Nomor rekening", "rek");
+                        }}
+                        className="px-2.5 py-1 rounded bg-neutral-950 text-yellow-400 text-[10px] font-bold inline-flex items-center gap-1 hover:bg-neutral-800 cursor-pointer shrink-0"
                       >
-                        <Copy className="w-3 h-3" /> Copy
+                        {copiedKey === "rek" ? (
+                          <><Check className="w-3 h-3" /> Tersalin</>
+                        ) : (
+                          <><Copy className="w-3 h-3" /> Copy</>
+                        )}
                       </button>
                     </div>
                     <p><b>Atas Nama:</b> {selectedBooking.refund_account_name}</p>
