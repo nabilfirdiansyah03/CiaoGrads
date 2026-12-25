@@ -90,7 +90,76 @@ export default async function handler(req, res) {
     let bookingPatch = {};
     let gasAction = "ON_DP_PAID";
 
-    if (payment.payment_type === "RESCHEDULE") {
+    if (payment.payment_type === "ADDON") {
+      const purchased = Array.isArray(meta.items) ? meta.items : [];
+      const existingAddons = Array.isArray(booking.addons) ? [...booking.addons] : [];
+
+      let extraTone = Number(booking.extra_tone_quota || 0);
+      let extraRemoval = Number(booking.extra_removal_quota || 0);
+      let detailRetouch = Number(booking.detail_retouch_quota || 0);
+      let has2Yr = Boolean(booking.has_2year_storage);
+      let hasCarousel = Boolean(booking.has_carousel_edit);
+      let hasAllRaw = Boolean(booking.has_all_raw_files);
+      let hasAllTone = Boolean(booking.has_all_tone_edit);
+      let unlockSelection = false;
+
+      for (const item of purchased) {
+        const qty = Number(item.qty || 1);
+        const foundIdx = existingAddons.findIndex((a) => a.id === item.id);
+        if (foundIdx >= 0) {
+          existingAddons[foundIdx] = {
+            ...existingAddons[foundIdx],
+            qty: Number(existingAddons[foundIdx].qty || 1) + qty
+          };
+        } else {
+          existingAddons.push({
+            id: item.id,
+            name: item.name,
+            price: Number(item.price || 0),
+            qty
+          });
+        }
+
+        if (item.id === "ap-exttone") { extraTone += qty; unlockSelection = true; }
+        if (item.id === "ap-extremove") { extraRemoval += qty; unlockSelection = true; }
+        if (item.id === "ap-retouch") { detailRetouch += qty; unlockSelection = true; }
+        if (item.id === "ap-gdrive2y") has2Yr = true;
+        if (item.id === "ap-carousel") hasCarousel = true;
+        if (item.id === "ap-allraw") hasAllRaw = true;
+        if (item.id === "ap-alltone") hasAllTone = true;
+      }
+
+      const newHargaAddon = Number(booking.harga_addon || 0) + Number(payment.amount || 0);
+      const newTotal = Number(booking.total_harga || 0) + Number(payment.amount || 0);
+      const newPaid = Number(booking.paid_amount || 0) + Number(payment.amount || 0);
+
+      bookingPatch = {
+        addons: existingAddons,
+        harga_addon: newHargaAddon,
+        total_harga: newTotal,
+        paid_amount: newPaid,
+        payment_status: newPaid >= newTotal ? "PAID_FULL" : "DP_PAID",
+        extra_tone_quota: extraTone,
+        extra_removal_quota: extraRemoval,
+        detail_retouch_quota: detailRetouch,
+        has_2year_storage: has2Yr,
+        has_carousel_edit: hasCarousel,
+        has_all_raw_files: hasAllRaw,
+        has_all_tone_edit: hasAllTone
+      };
+
+      // Jika membeli All Tone Edit, otomatis tandai semua foto terpilih
+      if (hasAllTone && Array.isArray(booking.photos) && booking.photos.length > 0) {
+        bookingPatch.selected_photos = booking.photos.map((p) => p.name);
+      }
+
+      // Jika beli kuota tambahan saat masih di tahap pemilihan foto, buka kunci agar klien bisa tambah pilihan
+      if (unlockSelection && ["PHOTO_READY", "PHOTO_SELECTED"].includes(booking.booking_status)) {
+        bookingPatch.photo_selection_locked = false;
+      }
+
+      gasAction = "UPDATE_GCAL";
+    } else if (payment.payment_type === "RESCHEDULE") {
       const newTotal = Number(booking.total_harga || 0) + Number(payment.amount || 0);
       const newPaid = Number(booking.paid_amount || 0) + Number(payment.amount || 0);
 

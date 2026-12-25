@@ -1,77 +1,145 @@
-import { createClient } from "@supabase/supabase-js";
+// Titik awal: Tugu Gading Serpong (Jl. Gading Serpong Boulevard, Pakulonan Barat)
+const ORIGIN_LAT = -6.2386;
+const ORIGIN_LNG = 106.6462;
 
-const supabase = createClient(process.env.VITE_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+// Titik pusat TMII untuk deteksi otomatis radius area TMII
+const TMII_LAT = -6.3024;
+const TMII_LNG = 106.8952;
+const TMII_RADIUS_KM = 2.0;
 
-function haversineKm(lat1, lon1, lat2, lon2) {
+// Tarif Tiket Masuk TMII
+const TMII_WEEKDAY_FEE = 45000;
+const TMII_WEEKEND_FEE = 55000;
+
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
   const R = 6371;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
   const a =
     Math.sin(dLat / 2) ** 2 +
-    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-async function extractCoords(rawUrl) {
-  let finalUrl = rawUrl.trim();
-  if (!/^https?:\/\//i.test(finalUrl)) finalUrl = "https://" + finalUrl;
-  const resp = await fetch(finalUrl, { redirect: "follow" });
-  finalUrl = resp.url;
+async function getDrivingDistanceKm(destLat, destLng) {
+  // 1. Coba OSRM Public Router (100% gratis, tanpa API key)
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+    const url = `https://router.project-osrm.org/route/v1/driving/${ORIGIN_LNG},${ORIGIN_LAT};${destLng},${destLat}?overview=false`;
+    const res = await fetch(url, { signal: controller.signal }).then((r) => r.json());
+    clearTimeout(timeout);
 
-  // Cari pola @lat,lng atau !3dlat!4dlng
-  let m = finalUrl.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || finalUrl.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
-  if (!m) return null;
-  return { lat: parseFloat(m[1]), lng: parseFloat(m[2]) };
+    const meters = res?.routes?.[0]?.distance;
+    if (typeof meters === "number" && meters >= 0) {
+      return Number((meters / 1000).toFixed(1));
+    }
+  } catch {}
+
+  // 2. Fallback Haversine x 1.3 (estimasi rute jalan)
+  const straight = haversineKm(ORIGIN_LAT, ORIGIN_LNG, destLat, destLng);
+  return Number((straight * 1.3).toFixed(1));
+}
+
+// Hitung transport fee khusus By Owner (Free GS, BSD, Alam Sutera - Senayan <= 25 km)
+function calculateOwnerTransportFee(distanceKm) {
+  if (distanceKm <= 25) return 0;
+  if (distanceKm <= 35) return 50000;
+  if (distanceKm <= 50) return 100000;
+  return 150000;
+}
+
+// Fallback parser jika ada request lama yang hanya mengirim linkGmaps
+async function extractCoordsFromGmaps(linkGmaps) {
+  if (!linkGmaps) return null;
+  let targetUrl = linkGmaps;
+
+  if (linkGmaps.includes("maps.app.goo.gl") || linkGmaps.includes("goo.gl/maps")) {
+    try {
+      const resp = await fetch(linkGmaps, { redirect: "follow" });
+      if (resp.url) targetUrl = resp.url;
+    } catch {}
+  }
+
+  const patterns = [
+    /@(-?\d+\.\d+),(-?\d+\.\d+)/,
+    /[?&]q=(-?\d+\.\d+),(-?\d+\.\d+)/,
+    /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/
+  ];
+  for (const regex of patterns) {
+    const m = targetUrl.match(regex);
+    if (m) return { lat: Number(m[1]), lng: Number(m[2]), resolvedUrl: targetUrl };
+  }
+  return null;
 }
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).end();
-  const { linkGmaps, tanggalFoto, isByOwner } = req.body;
 
   try {
-    const coords = await extractCoords(linkGmaps);
-    if (!coords) {
-      return res.status(400).json({ error: "Link Google Maps tidak valid atau koordinat tidak terbaca." });
+    const {
+      lat: rawLat,
+      lng: rawLng,
+      namaLokasi = "",
+      linkGmaps = "",
+      tanggalFoto,
+      isByOwner = false
+    } = req.body || {};
+
+    if (!tanggalFoto) {
+      return res.status(400).json({ error: "Tanggal foto wajib diisi terlebih dahulu." });
     }
 
-    const { data: settingsRows } = await supabase.from("app_settings").select("*");
-    const settings = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
+    let lat = rawLat !== undefined && rawLat !== null && rawLat !== "" ? Number(rawLat) : null;
+    let lng = rawLng !== undefined && rawLng !== null && rawLng !== "" ? Number(rawLng) : null;
+    let resolvedUrl = linkGmaps;
 
-    // 1. Hitung Jarak Jalan Raya dari Allogio Kolam Renang (khusus By Owner)
-    let distanceKm = 0;
-    let transportFee = 0;
-
-    if (isByOwner) {
-      const origin = settings.origin_point;
-      try {
-        const orsUrl = `https://api.openrouteservice.org/v2/directions/driving-car?api_key=${process.env.ORS_API_KEY}&start=${origin.lng},${origin.lat}&end=${coords.lng},${coords.lat}`;
-        const orsRes = await fetch(orsUrl);
-        const orsJson = await orsRes.json();
-        distanceKm = Number((orsJson.features[0].properties.summary.distance / 1000).toFixed(1));
-      } catch {
-        // Fallback jika ORS sedang sibuk
-        distanceKm = Number((haversineKm(origin.lat, origin.lng, coords.lat, coords.lng) * 1.3).toFixed(1));
+    if ((lat === null || lng === null || Number.isNaN(lat) || Number.isNaN(lng)) && linkGmaps) {
+      const parsed = await extractCoordsFromGmaps(linkGmaps);
+      if (parsed) {
+        lat = parsed.lat;
+        lng = parsed.lng;
+        resolvedUrl = parsed.resolvedUrl;
       }
-
-      const tiers = settings.transport_tiers;
-      const matched = tiers.find((t) => distanceKm <= t.max_km);
-      transportFee = matched ? matched.fee : tiers[tiers.length - 1].fee;
     }
 
-    // 2. Cek Geofencing TMII + Weekday (45k) vs Weekend (55k)
-    const tmii = settings.tmii_rule;
-    const distToTmii = haversineKm(tmii.lat, tmii.lng, coords.lat, coords.lng);
-    const isTmii = distToTmii <= tmii.radius_km;
-    let ticketFee = 0;
-
-    if (isTmii && tanggalFoto) {
-      const day = new Date(tanggalFoto + "T00:00:00").getDay(); // 0=Minggu, 6=Sabtu
-      const isWeekend = day === 0 || day === 6;
-      ticketFee = isWeekend ? tmii.weekend_fee : tmii.weekday_fee;
+    if (lat === null || lng === null || Number.isNaN(lat) || Number.isNaN(lng)) {
+      return res.status(400).json({
+        error: "Titik pin lokasi belum dipilih. Silakan cari lokasi atau klik langsung di peta."
+      });
     }
 
-    return res.status(200).json({ ...coords, distanceKm, transportFee, isTmii, ticketFee });
+    // 1. Hitung jarak dari Tugu Gading Serpong
+    const distanceKm = await getDrivingDistanceKm(lat, lng);
+    const transportFee = isByOwner ? calculateOwnerTransportFee(distanceKm) : 0;
+
+    // 2. Deteksi area TMII (berdasarkan radius koordinat ATAU nama lokasi/link)
+    const distToTmii = haversineKm(lat, lng, TMII_LAT, TMII_LNG);
+    const combinedText = `${namaLokasi} ${resolvedUrl}`.toLowerCase();
+    const isTmii =
+      distToTmii <= TMII_RADIUS_KM ||
+      combinedText.includes("tmii") ||
+      combinedText.includes("taman mini");
+
+    // 3. Tarif TMII: Weekdays 45K, Weekend 55K
+    const [y, m, d] = String(tanggalFoto).split("-").map(Number);
+    const dayOfWeek = new Date(y, m - 1, d).getDay(); // 0 = Minggu, 6 = Sabtu
+    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+    const ticketFee = isTmii ? (isWeekend ? TMII_WEEKEND_FEE : TMII_WEEKDAY_FEE) : 0;
+
+    return res.status(200).json({
+      ok: true,
+      lat,
+      lng,
+      distanceKm,
+      transportFee,
+      isTmii,
+      isWeekend,
+      ticketFee
+    });
   } catch (err) {
+    console.error("calculate-location error:", err);
     return res.status(500).json({ error: err.message });
   }
 }

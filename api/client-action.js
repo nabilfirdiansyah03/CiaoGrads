@@ -63,15 +63,55 @@ export default async function handler(req, res) {
       return res.status(404).json({ error: "Booking tidak ditemukan" });
     }
 
-    // 1. SUBMIT PILIHAN FOTO (Tetap langsung simpan tanpa bayar)
+    // 1. SUBMIT PILIHAN FOTO + OBJECT REMOVAL + DETAIL RETOUCH
     if (action === "SUBMIT_PHOTOS") {
       if (booking.photo_selection_locked) {
-        return res.status(400).json({ error: "Pilihan foto sudah terkunci" });
+        return res.status(400).json({ error: "Pilihan foto sudah terkunci." });
       }
+
+      const baseToneQuota = booking.is_by_owner ? 40 : 30;
+      const maxTone = baseToneQuota + Number(booking.extra_tone_quota || 0);
+      const maxRemoval = 10 + Number(booking.extra_removal_quota || 0);
+      const maxRetouch = Number(booking.detail_retouch_quota || 0);
+
+      const allPhotoNames = (booking.photos || []).map((p) => p.name);
+      const selectedFileNames = booking.has_all_tone_edit
+        ? allPhotoNames
+        : Array.from(new Set(payload.selectedFileNames || []));
+
+      const removalPhotos = (payload.removalPhotos || [])
+        .filter((r) => r && r.name && selectedFileNames.includes(r.name))
+        .map((r) => ({ name: String(r.name), note: String(r.note || "").trim() }));
+
+      const retouchPhotos = (payload.retouchPhotos || [])
+        .filter((r) => r && r.name && selectedFileNames.includes(r.name))
+        .map((r) => ({ name: String(r.name), note: String(r.note || "").trim() }));
+
+      if (!booking.has_all_tone_edit && selectedFileNames.length === 0) {
+        return res.status(400).json({ error: "Pilih minimal 1 foto terlebih dahulu." });
+      }
+      if (!booking.has_all_tone_edit && selectedFileNames.length > maxTone) {
+        return res.status(400).json({
+          error: `Pilihan Tone Edit melebihi kuota (${selectedFileNames.length}/${maxTone} foto). Tambah Extra Edit Tone jika ingin lebih.`
+        });
+      }
+      if (removalPhotos.length > maxRemoval) {
+        return res.status(400).json({
+          error: `Pilihan Object Removal melebihi kuota (${removalPhotos.length}/${maxRemoval} foto).`
+        });
+      }
+      if (retouchPhotos.length > maxRetouch) {
+        return res.status(400).json({
+          error: `Pilihan Detail Retouch melebihi kuota (${retouchPhotos.length}/${maxRetouch} foto).`
+        });
+      }
+
       const { data: updated, error } = await supabase
         .from("bookings")
         .update({
-          selected_photos: payload.selectedFileNames || [],
+          selected_photos: selectedFileNames,
+          removal_photos: removalPhotos,
+          retouch_photos: retouchPhotos,
           photo_selection_locked: true,
           booking_status: "PHOTO_SELECTED"
         })
@@ -83,13 +123,84 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, booking: updated });
     }
 
-    // Validasi H-3 untuk Reschedule & Upgrade
+    // 2. BELI ADDITIONAL SERVICES DI HALAMAN TRACKER -> LANGSUNG QRIS
+    if (action === "BUY_ADDONS") {
+      if (booking.booking_status === "CANCELLED") {
+        return res.status(400).json({ error: "Booking yang dibatalkan tidak dapat menambah layanan." });
+      }
+
+      const requestedItems = payload?.items || [];
+      if (!Array.isArray(requestedItems) || requestedItems.length === 0) {
+        return res.status(400).json({ error: "Pilih minimal 1 layanan tambahan." });
+      }
+
+      const { data: configs, error: cfgErr } = await supabase
+        .from("pricing_config")
+        .select("*")
+        .eq("category", "addon_post")
+        .eq("is_active", true);
+
+      if (cfgErr || !configs) {
+        throw new Error("Gagal memuat daftar Additional Services.");
+      }
+
+      const resolvedItems = [];
+      let totalAmount = 0;
+
+      for (const reqItem of requestedItems) {
+        const cfg = configs.find((c) => c.id === reqItem.id);
+        const qty = cfg?.unit === "flat" ? 1 : Math.max(0, Math.floor(Number(reqItem.qty || 0)));
+        if (!cfg || qty <= 0) continue;
+
+        if (cfg.id === "ap-gdrive2y" && booking.has_2year_storage) continue;
+        if (cfg.id === "ap-carousel" && booking.has_carousel_edit) continue;
+        if (cfg.id === "ap-allraw" && booking.has_all_raw_files) continue;
+        if (cfg.id === "ap-alltone" && booking.has_all_tone_edit) continue;
+
+        resolvedItems.push({
+          id: cfg.id,
+          name: cfg.name,
+          price: Number(cfg.price),
+          qty
+        });
+        totalAmount += Number(cfg.price) * qty;
+      }
+
+      if (resolvedItems.length === 0 || totalAmount <= 0) {
+        return res.status(400).json({ error: "Tidak ada layanan tambahan baru yang valid untuk dibayar." });
+      }
+
+      const orderId = `${booking.booking_code}-ADD-${Date.now().toString().slice(-4)}`;
+      const qris = await createMidtransQris(orderId, totalAmount, booking);
+
+      const { error: payErr } = await supabase.from("payments").insert({
+        booking_id: booking.id,
+        order_id: orderId,
+        payment_type: "ADDON",
+        amount: totalAmount,
+        status: "PENDING",
+        metadata: { items: resolvedItems }
+      });
+      if (payErr) throw payErr;
+
+      return res.status(200).json({
+        ok: true,
+        requiresPayment: true,
+        paymentType: "ADDON",
+        orderId,
+        amount: totalAmount,
+        items: resolvedItems,
+        ...qris
+      });
+    }
+
+    // Validasi H-3 untuk Reschedule & Upgrade Paket
     const diffDays = Math.ceil((new Date(booking.tanggal_foto) - new Date()) / 86400000);
     if (diffDays < 3 || ["COMPLETED", "CANCELLED"].includes(booking.booking_status)) {
       return res.status(400).json({ error: "Perubahan hanya dapat dilakukan maksimal H-3 sebelum sesi." });
     }
 
-    // 2. RESCHEDULE -> BUAT QRIS DULU (Rp 150.000 + selisih ongkir/tiket jika naik)
+    // 3. RESCHEDULE -> BUAT QRIS DULU
     if (action === "RESCHEDULE") {
       const rescheduleFeeAdd = 150000;
       const newTransport = Number(payload.transportFee ?? booking.transport_fee ?? 0);
@@ -129,7 +240,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // 3. UPGRADE PAKET -> BUAT QRIS SELISIH HARGA DULU
+    // 4. UPGRADE PAKET -> BUAT QRIS SELISIH HARGA DULU
     if (action === "UPGRADE_PACKAGE") {
       const { data: newPkg, error: pkgErr } = await supabase
         .from("pricing_config")

@@ -1,11 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
 import {
   CheckCircle2, Check, Clock, Calendar, MapPin, CreditCard, RefreshCw,
-  ArrowUpCircle, Image as ImageIcon, Loader2, Lock, X, XCircle, ExternalLink, AlertTriangle, Info
+  ArrowUpCircle, Image as ImageIcon, Loader2, Lock, X, XCircle,
+  ExternalLink, AlertTriangle, Info, ChevronLeft, ChevronRight, ZoomIn,
+  Sparkles, Scissors, ShoppingBag, Plus, Minus, HardDrive, Layers, Star
 } from "lucide-react";
 import { supabase, formatRupiah } from "../lib/supabase";
+import LocationPicker from "../components/LocationPicker";
 
 const STEPS = [
   { key: "PENDING_DP", label: "Menunggu Bayar" },
@@ -28,10 +31,13 @@ const STATUS_LABELS = {
   CANCELLED: "Dibatalkan"
 };
 
+const PAGE_SIZE = 24;
+
 export default function ClientTrack() {
   const { code } = useParams();
   const [booking, setBooking] = useState(null);
   const [packages, setPackages] = useState([]);
+  const [postAddons, setPostAddons] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState({ type: "", text: "" });
@@ -39,34 +45,64 @@ export default function ClientTrack() {
   // Modal States
   const [qrisModal, setQrisModal] = useState(null);
   const [editModal, setEditModal] = useState(null); // 'reschedule' | 'upgrade'
+  const [addonModal, setAddonModal] = useState(false);
   const [confirmPhotoModal, setConfirmPhotoModal] = useState(false);
+  const [lightboxPhotoName, setLightboxPhotoName] = useState(null);
 
-  // Form Reschedule & Upgrade
-  const [resForm, setResForm] = useState({ tanggalFoto: "", waktuFoto: "", namaLokasi: "", linkGmaps: "" });
+  // Form Reschedule, Upgrade & Additional Services
+  const [resForm, setResForm] = useState({
+    tanggalFoto: "", waktuFoto: "", namaLokasi: "", linkGmaps: "", lat: null, lng: null
+  });
   const [upgradePkgId, setUpgradePkgId] = useState("");
+  const [addonCart, setAddonCart] = useState({});
   const [actionLoading, setActionLoading] = useState(false);
 
-  // Proofing Photo Selection
+  // Proofing Photo Selection (Tone, Removal, Retouch)
   const [selectedFiles, setSelectedFiles] = useState([]);
+  const [removalMap, setRemovalMap] = useState({}); // { [fileName]: note }
+  const [retouchMap, setRetouchMap] = useState({}); // { [fileName]: note }
+  const [photoFilter, setPhotoFilter] = useState("ALL"); // ALL | SELECTED | REMOVAL | RETOUCH
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  const hydrateBooking = (b) => {
+    setBooking(b);
+    const allNames = (b.photos || []).map((p) => p.name);
+    setSelectedFiles(b.has_all_tone_edit ? allNames : (b.selected_photos || []));
+
+    const rMap = {};
+    (b.removal_photos || []).forEach((item) => {
+      if (typeof item === "string") rMap[item] = "";
+      else if (item?.name) rMap[item.name] = item.note || "";
+    });
+    setRemovalMap(rMap);
+
+    const rtMap = {};
+    (b.retouch_photos || []).forEach((item) => {
+      if (typeof item === "string") rtMap[item] = "";
+      else if (item?.name) rtMap[item.name] = item.note || "";
+    });
+    setRetouchMap(rtMap);
+
+    setResForm({
+      tanggalFoto: b.tanggal_foto,
+      waktuFoto: String(b.waktu_foto).slice(0, 5),
+      namaLokasi: b.nama_lokasi,
+      linkGmaps: b.link_gmaps,
+      lat: b.lat ?? null,
+      lng: b.lng ?? null
+    });
+  };
 
   const loadData = async () => {
     try {
-      const res = await fetch(`/api/get-booking?code=${code}`).then((r) => r.json());
-      if (res.booking) {
-        setBooking(res.booking);
-        setSelectedFiles(res.booking.selected_photos || []);
-        setResForm({
-          tanggalFoto: res.booking.tanggal_foto,
-          waktuFoto: String(res.booking.waktu_foto).slice(0, 5),
-          namaLokasi: res.booking.nama_lokasi,
-          linkGmaps: res.booking.link_gmaps
-        });
-      }
-      const { data: pkgs } = await supabase
-        .from("pricing_config")
-        .select("*")
-        .in("category", ["package_owner", "package_team"]);
+      const [res, { data: pkgs }, { data: postCfgs }] = await Promise.all([
+        fetch(`/api/get-booking?code=${code}`).then((r) => r.json()),
+        supabase.from("pricing_config").select("*").in("category", ["package_owner", "package_team"]),
+        supabase.from("pricing_config").select("*").eq("category", "addon_post").eq("is_active", true).order("sort_order")
+      ]);
+      if (res.booking) hydrateBooking(res.booking);
       setPackages(pkgs || []);
+      setPostAddons(postCfgs || []);
     } finally {
       setLoading(false);
     }
@@ -86,7 +122,7 @@ export default function ClientTrack() {
     }
   };
 
-  // Polling QRIS (berlaku untuk Reschedule, Upgrade Paket, maupun Pelunasan lama)
+  // Polling QRIS (Reschedule, Upgrade Paket, Additional Services, maupun Pelunasan lama)
   useEffect(() => {
     if (!qrisModal) return;
     const t = setInterval(async () => {
@@ -99,26 +135,57 @@ export default function ClientTrack() {
 
         if (paidIncreased || becameFull) {
           clearInterval(t);
-          setBooking(res.booking);
-          setResForm({
-            tanggalFoto: res.booking.tanggal_foto,
-            waktuFoto: String(res.booking.waktu_foto).slice(0, 5),
-            namaLokasi: res.booking.nama_lokasi,
-            linkGmaps: res.booking.link_gmaps
-          });
+          hydrateBooking(res.booking);
           const doneMsg =
-            qrisModal.paymentType === "RESCHEDULE"
+            qrisModal.paymentType === "ADDON"
+              ? "Pembayaran Additional Services berhasil! Kuota & layanan tambahan kamu langsung aktif."
+              : qrisModal.paymentType === "RESCHEDULE"
               ? "Pembayaran reschedule berhasil! Jadwal & lokasi sesi sudah otomatis diperbarui."
               : qrisModal.paymentType === "UPGRADE"
               ? "Pembayaran upgrade paket berhasil! Paket booking kamu sudah diperbarui."
               : "Pembayaran pelunasan berhasil diterima! Status kamu sekarang LUNAS.";
           setQrisModal(null);
+          setAddonCart({});
           setNotice({ type: "success", text: doneMsg });
         }
       } catch {}
     }, 4000);
     return () => clearInterval(t);
   }, [qrisModal, code]);
+
+  // Hitung Kuota
+  const photos = booking?.photos || [];
+  const baseToneQuota = booking?.is_by_owner ? 40 : 30;
+  const maxToneQuota = baseToneQuota + Number(booking?.extra_tone_quota || 0);
+  const maxRemovalQuota = 10 + Number(booking?.extra_removal_quota || 0);
+  const maxRetouchQuota = Number(booking?.detail_retouch_quota || 0);
+
+  const effectiveSelectedFiles = useMemo(() => {
+    if (!booking) return [];
+    return booking.has_all_tone_edit ? photos.map((p) => p.name) : selectedFiles;
+  }, [booking, photos, selectedFiles]);
+
+  const removalNames = Object.keys(removalMap);
+  const retouchNames = Object.keys(retouchMap);
+
+  const filteredPhotos = useMemo(() => {
+    if (photoFilter === "SELECTED") return photos.filter((p) => effectiveSelectedFiles.includes(p.name));
+    if (photoFilter === "REMOVAL") return photos.filter((p) => removalMap[p.name] !== undefined);
+    if (photoFilter === "RETOUCH") return photos.filter((p) => retouchMap[p.name] !== undefined);
+    return photos;
+  }, [photos, photoFilter, effectiveSelectedFiles, removalMap, retouchMap]);
+
+  const visiblePhotos = useMemo(
+    () => filteredPhotos.slice(0, visibleCount),
+    [filteredPhotos, visibleCount]
+  );
+
+  const activeLightboxIdx = useMemo(() => {
+    if (!lightboxPhotoName) return -1;
+    return filteredPhotos.findIndex((p) => p.name === lightboxPhotoName);
+  }, [filteredPhotos, lightboxPhotoName]);
+
+  const activeLightboxPhoto = activeLightboxIdx >= 0 ? filteredPhotos[activeLightboxIdx] : null;
 
   if (loading) {
     return (
@@ -141,6 +208,19 @@ export default function ClientTrack() {
   const canEdit = diffDays >= 3 && !["COMPLETED", "CANCELLED"].includes(booking.booking_status);
   const isH2Warning = !isCancelled && sisaBayar > 0 && diffDays <= 2;
 
+  // Hitung tanggal kedaluwarsa GDrive (1 bulan atau 2 tahun dari completed_at)
+  const gdriveExpiryText = (() => {
+    if (!booking.completed_at) {
+      return booking.has_2year_storage
+        ? "Masa simpan GDrive: 2 Tahun sejak status Selesai"
+        : "Masa simpan GDrive: 1 Bulan sejak status Selesai";
+    }
+    const exp = new Date(booking.completed_at);
+    if (booking.has_2year_storage) exp.setFullYear(exp.getFullYear() + 2);
+    else exp.setDate(exp.getDate() + 30);
+    return `Tersedia hingga ${exp.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })} (${booking.has_2year_storage ? "2 Tahun" : "1 Bulan"})`;
+  })();
+
   const paymentBadge = isCancelled
     ? { label: "DIBATALKAN", cls: "bg-red-500 text-white" }
     : booking.payment_status === "PAID_FULL"
@@ -148,6 +228,163 @@ export default function ClientTrack() {
     : booking.payment_status === "DP_PAID"
     ? { label: "DP TERBAYAR", cls: "bg-yellow-400 text-neutral-950" }
     : { label: "MENUNGGU BAYAR", cls: "bg-neutral-700 text-white" };
+
+  // Toggle Pilihan Foto Tone Edit
+  const toggleTonePhoto = (fileName) => {
+    if (booking.photo_selection_locked || booking.has_all_tone_edit) return;
+    if (selectedFiles.includes(fileName)) {
+      setSelectedFiles((prev) => prev.filter((f) => f !== fileName));
+      // Hapus juga tanda removal & retouch jika batal pilih tone edit
+      setRemovalMap((prev) => {
+        if (prev[fileName] === undefined) return prev;
+        const next = { ...prev };
+        delete next[fileName];
+        return next;
+      });
+      setRetouchMap((prev) => {
+        if (prev[fileName] === undefined) return prev;
+        const next = { ...prev };
+        delete next[fileName];
+        return next;
+      });
+    } else {
+      if (selectedFiles.length >= maxToneQuota) {
+        setNotice({
+          type: "error",
+          text: `Kuota Tone Edit sudah penuh (${maxToneQuota} foto). Tambah "Extra Edit Tone" di Additional Services jika ingin memilih lebih banyak.`
+        });
+        return;
+      }
+      setSelectedFiles((prev) => [...prev, fileName]);
+    }
+  };
+
+  // Toggle Object Removal (termasuk dalam Tone Edit)
+  const toggleRemovalPhoto = (fileName) => {
+    if (booking.photo_selection_locked) return;
+    if (removalMap[fileName] !== undefined) {
+      setRemovalMap((prev) => {
+        const next = { ...prev };
+        delete next[fileName];
+        return next;
+      });
+      return;
+    }
+
+    // Pastikan foto masuk dalam pilihan Tone Edit dulu
+    if (!booking.has_all_tone_edit && !selectedFiles.includes(fileName)) {
+      if (selectedFiles.length >= maxToneQuota) {
+        setNotice({
+          type: "error",
+          text: `Kuota Tone Edit penuh (${maxToneQuota} foto). Object Removal termasuk dalam kuota Tone Edit.`
+        });
+        return;
+      }
+      setSelectedFiles((prev) => [...prev, fileName]);
+    }
+
+    if (removalNames.length >= maxRemovalQuota) {
+      setNotice({
+        type: "error",
+        text: `Kuota Object Removal penuh (${maxRemovalQuota} foto). Tambah "Extra Remove Object Edit" di Additional Services untuk menambah slot.`
+      });
+      return;
+    }
+    setRemovalMap((prev) => ({ ...prev, [fileName]: "" }));
+  };
+
+  // Toggle Detail Retouch
+  const toggleRetouchPhoto = (fileName) => {
+    if (booking.photo_selection_locked) return;
+    if (retouchMap[fileName] !== undefined) {
+      setRetouchMap((prev) => {
+        const next = { ...prev };
+        delete next[fileName];
+        return next;
+      });
+      return;
+    }
+
+    if (maxRetouchQuota === 0) {
+      setAddonModal(true);
+      return;
+    }
+
+    if (!booking.has_all_tone_edit && !selectedFiles.includes(fileName)) {
+      if (selectedFiles.length >= maxToneQuota) {
+        setNotice({ type: "error", text: `Kuota Tone Edit penuh (${maxToneQuota} foto).` });
+        return;
+      }
+      setSelectedFiles((prev) => [...prev, fileName]);
+    }
+
+    if (retouchNames.length >= maxRetouchQuota) {
+      setNotice({
+        type: "error",
+        text: `Kuota Detail Retouch penuh (${maxRetouchQuota} foto). Tambah slot "Detail Retouch" di Additional Services.`
+      });
+      return;
+    }
+    setRetouchMap((prev) => ({ ...prev, [fileName]: "" }));
+  };
+
+  // Cart Additional Services
+  const isPostAddonOwned = (id) => {
+    if (id === "ap-gdrive2y") return Boolean(booking.has_2year_storage);
+    if (id === "ap-carousel") return Boolean(booking.has_carousel_edit);
+    if (id === "ap-allraw") return Boolean(booking.has_all_raw_files);
+    if (id === "ap-alltone") return Boolean(booking.has_all_tone_edit);
+    return false;
+  };
+
+  const updateAddonCart = (cfg, delta = 0) => {
+    if (isPostAddonOwned(cfg.id)) return;
+    setAddonCart((prev) => {
+      const curr = prev[cfg.id] || 0;
+      const next = { ...prev };
+      if (cfg.unit === "flat") {
+        if (curr > 0) delete next[cfg.id];
+        else next[cfg.id] = 1;
+        return next;
+      }
+      const nextVal = Math.max(0, curr + delta);
+      if (nextVal === 0) delete next[cfg.id];
+      else next[cfg.id] = nextVal;
+      return next;
+    });
+  };
+
+  const addonCartTotal = Object.entries(addonCart).reduce((sum, [id, qty]) => {
+    const cfg = postAddons.find((a) => a.id === id);
+    return sum + (cfg ? Number(cfg.price) * qty : 0);
+  }, 0);
+
+  const handleBuyAddons = async () => {
+    const items = Object.entries(addonCart).map(([id, qty]) => ({ id, qty }));
+    if (items.length === 0) return;
+    setActionLoading(true);
+    try {
+      const res = await fetch("/api/client-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bookingCode: booking.booking_code,
+          action: "BUY_ADDONS",
+          payload: { items }
+        })
+      }).then((r) => r.json());
+      if (res.error) throw new Error(res.error);
+
+      setAddonModal(false);
+      if (res.requiresPayment) {
+        setQrisModal({ ...res, prevPaidAmount: booking.paid_amount });
+      }
+    } catch (err) {
+      setNotice({ type: "error", text: err.message });
+    } finally {
+      setActionLoading(false);
+    }
+  };
 
   const handlePayPelunasan = async () => {
     setActionLoading(true);
@@ -174,6 +411,9 @@ export default function ClientTrack() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          lat: resForm.lat,
+          lng: resForm.lng,
+          namaLokasi: resForm.namaLokasi,
           linkGmaps: resForm.linkGmaps,
           tanggalFoto: resForm.tanggalFoto,
           isByOwner: booking.is_by_owner
@@ -230,29 +470,33 @@ export default function ClientTrack() {
     }
   };
 
-  const togglePhoto = (fileName) => {
-    if (booking.photo_selection_locked) return;
-    setSelectedFiles((prev) =>
-      prev.includes(fileName) ? prev.filter((f) => f !== fileName) : [...prev, fileName]
-    );
-  };
-
   const handleSubmitPhotos = async () => {
     setActionLoading(true);
     try {
+      const removalPhotosPayload = Object.entries(removalMap).map(([name, note]) => ({ name, note }));
+      const retouchPhotosPayload = Object.entries(retouchMap).map(([name, note]) => ({ name, note }));
+
       const res = await fetch("/api/client-action", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           bookingCode: booking.booking_code,
           action: "SUBMIT_PHOTOS",
-          payload: { selectedFileNames: selectedFiles }
+          payload: {
+            selectedFileNames: effectiveSelectedFiles,
+            removalPhotos: removalPhotosPayload,
+            retouchPhotos: retouchPhotosPayload
+          }
         })
       }).then((r) => r.json());
       if (res.error) throw new Error(res.error);
-      setBooking(res.booking);
+
+      hydrateBooking(res.booking);
       setConfirmPhotoModal(false);
-      setNotice({ type: "success", text: `${selectedFiles.length} foto pilihan berhasil dikirim ke tim editor CiaoGrads!` });
+      setNotice({
+        type: "success",
+        text: `Berhasil mengirim ${effectiveSelectedFiles.length} foto Tone Edit, ${removalPhotosPayload.length} Object Removal, dan ${retouchPhotosPayload.length} Detail Retouch ke tim editor!`
+      });
     } catch (err) {
       setNotice({ type: "error", text: err.message });
     } finally {
@@ -265,7 +509,7 @@ export default function ClientTrack() {
   const upgradeDiff = selectedUpgradePkg ? Math.max(0, selectedUpgradePkg.price - booking.harga_paket) : 0;
 
   return (
-    <div className="min-h-screen bg-neutral-50 pb-20">
+    <div className="min-h-screen bg-neutral-50 pb-24">
       <header className="bg-neutral-950 text-white py-6 px-4 border-b-4 border-yellow-400">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
           <div>
@@ -285,7 +529,7 @@ export default function ClientTrack() {
           <div className="flex items-start gap-2.5 text-amber-900">
             <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
             <p className="text-xs leading-relaxed">
-              <b>Harap refresh ulang halaman</b> atau klik tombol <b>Refresh Data</b> secara berkala (terutama setelah pembayaran, reschedule, atau saat menunggu galeri foto) agar data terbaru muncul.
+              <b>Harap refresh ulang halaman</b> atau klik tombol <b>Refresh Data</b> secara berkala agar status terbaru, kuota tambahan, dan galeri foto muncul.
             </p>
           </div>
           <button
@@ -300,9 +544,14 @@ export default function ClientTrack() {
         </div>
 
         {notice.text && (
-          <div className={`px-4 py-3 rounded-xl text-sm flex items-center gap-2 ${notice.type === "error" ? "bg-red-50 text-red-800 border border-red-200" : "bg-green-50 text-green-800 border border-green-200"}`}>
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{notice.text}</span>
+          <div className={`px-4 py-3 rounded-xl text-sm flex items-start justify-between gap-2 ${notice.type === "error" ? "bg-red-50 text-red-800 border border-red-200" : "bg-green-50 text-green-800 border border-green-200"}`}>
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{notice.text}</span>
+            </div>
+            <button type="button" onClick={() => setNotice({ type: "", text: "" })} className="text-current opacity-60 hover:opacity-100">
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
@@ -353,7 +602,7 @@ export default function ClientTrack() {
           )}
         </div>
 
-        {/* Kartu Pembayaran */}
+        {/* Kartu Pembayaran & Layanan Aktif */}
         <div className={`rounded-2xl p-5 border-2 ${isH2Warning ? "bg-yellow-50 border-yellow-400" : "bg-white border-neutral-200"}`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -376,17 +625,41 @@ export default function ClientTrack() {
                 <p className="text-xs text-neutral-600">Termasuk biaya reschedule: {formatRupiah(booking.reschedule_fee)}</p>
               )}
             </div>
-            {!isCancelled && sisaBayar > 0 && (
-              <button
-                onClick={handlePayPelunasan}
-                disabled={actionLoading}
-                className="px-5 py-3 rounded-xl bg-neutral-950 text-yellow-400 font-extrabold text-sm hover:bg-neutral-800 flex items-center justify-center gap-2"
-              >
-                {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
-                Bayar Sisa via QRIS
-              </button>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {!isCancelled && sisaBayar > 0 && (
+                <button
+                  onClick={handlePayPelunasan}
+                  disabled={actionLoading}
+                  className="px-4 py-2.5 rounded-xl bg-neutral-950 text-yellow-400 font-extrabold text-xs sm:text-sm hover:bg-neutral-800 flex items-center justify-center gap-2"
+                >
+                  {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
+                  Bayar Sisa via QRIS
+                </button>
+              )}
+              {!isCancelled && (
+                <button
+                  type="button"
+                  onClick={() => setAddonModal(true)}
+                  className="px-4 py-2.5 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-xs sm:text-sm hover:bg-yellow-300 flex items-center justify-center gap-1.5"
+                >
+                  <ShoppingBag className="w-4 h-4" /> Additional Services
+                </button>
+              )}
+            </div>
           </div>
+
+          {/* Badge Additional Services yang Sudah Dibeli */}
+          {(booking.has_all_tone_edit || booking.has_carousel_edit || booking.has_all_raw_files || booking.has_2year_storage || booking.extra_tone_quota > 0 || booking.extra_removal_quota > 0 || booking.detail_retouch_quota > 0) && (
+            <div className="mt-4 pt-3 border-t border-neutral-100 flex flex-wrap gap-1.5">
+              {booking.has_all_tone_edit && <span className="px-2.5 py-1 rounded-full bg-neutral-950 text-yellow-400 text-[11px] font-bold">All Tone Edit</span>}
+              {booking.extra_tone_quota > 0 && <span className="px-2.5 py-1 rounded-full bg-yellow-100 text-neutral-900 text-[11px] font-bold">+{booking.extra_tone_quota} Extra Tone</span>}
+              {booking.extra_removal_quota > 0 && <span className="px-2.5 py-1 rounded-full bg-blue-100 text-blue-900 text-[11px] font-bold">+{booking.extra_removal_quota} Extra Removal</span>}
+              {booking.detail_retouch_quota > 0 && <span className="px-2.5 py-1 rounded-full bg-purple-100 text-purple-900 text-[11px] font-bold">{booking.detail_retouch_quota} Detail Retouch</span>}
+              {booking.has_carousel_edit && <span className="px-2.5 py-1 rounded-full bg-pink-100 text-pink-900 text-[11px] font-bold">Carousel / Feeds Edit</span>}
+              {booking.has_all_raw_files && <span className="px-2.5 py-1 rounded-full bg-neutral-200 text-neutral-900 text-[11px] font-bold">All RAW Files</span>}
+              {booking.has_2year_storage && <span className="px-2.5 py-1 rounded-full bg-green-100 text-green-900 text-[11px] font-bold">2-Year GDrive Storage</span>}
+            </div>
+          )}
         </div>
 
         {/* Detail Jadwal + Tombol Reschedule, Upgrade & GDrive */}
@@ -415,96 +688,520 @@ export default function ClientTrack() {
             {!canEdit && <span className="text-[11px] text-neutral-400 self-center">Perubahan jadwal terkunci (maksimal H-3).</span>}
           </div>
 
-          {booking.booking_status === "COMPLETED" && booking.gdrive_folder_url ? (
-            <a
-              href={booking.gdrive_folder_url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-green-600 text-white text-xs font-bold hover:bg-green-700"
-            >
-              <ExternalLink className="w-4 h-4" /> Buka Google Drive Hasil Foto Final
-            </a>
-          ) : !isCancelled && (
-            <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-neutral-100 text-neutral-500 text-xs font-semibold border border-neutral-200 cursor-not-allowed">
-              <Lock className="w-3.5 h-3.5 shrink-0" />
-              <span>Link Google Drive hasil foto final akan terbuka otomatis setelah status <b>Selesai</b>.</span>
-            </div>
-          )}
+          <div className="space-y-2 pt-1">
+            {booking.booking_status === "COMPLETED" && booking.gdrive_folder_url ? (
+              <a
+                href={booking.gdrive_folder_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-green-600 text-white text-xs font-bold hover:bg-green-700"
+              >
+                <ExternalLink className="w-4 h-4" /> Buka Google Drive Hasil Foto Final
+              </a>
+            ) : !isCancelled && (
+              <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-neutral-100 text-neutral-500 text-xs font-semibold border border-neutral-200 cursor-not-allowed">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Link Google Drive hasil foto final akan terbuka otomatis setelah status <b>Selesai</b>.</span>
+              </div>
+            )}
+            <p className="text-[11px] text-neutral-500 flex items-center gap-1.5">
+              <HardDrive className="w-3.5 h-3.5 shrink-0" /> {gdriveExpiryText}
+            </p>
+          </div>
         </div>
 
-        {/* Galeri Pilih Foto */}
-        {(booking.photos || []).length > 0 && (
-          <div className="bg-white rounded-2xl p-5 border border-neutral-200 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* Galeri Pilih Foto (Optimasi 60+ Foto, Kuota Tone/Removal/Retouch) */}
+        {photos.length > 0 && (
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-neutral-200 space-y-4">
+            {/* Header Galeri */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="font-extrabold text-base flex items-center gap-2">
                   <ImageIcon className="w-5 h-5" /> Pilih Foto untuk Diedit
                 </h2>
-                <p className="text-xs text-neutral-500">Klik foto untuk memilih. Terpilih: <b>{selectedFiles.length} foto</b>.</p>
+                <p className="text-xs text-neutral-500 mt-0.5 leading-relaxed">
+                  Klik foto untuk <b>zoom fullscreen &amp; tandai Object Removal / Detail Retouch</b>.
+                </p>
               </div>
-              {booking.photo_selection_locked ? (
-                <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-neutral-100 text-neutral-600 text-xs font-bold">
-                  <Lock className="w-3.5 h-3.5" /> Pilihan Terkunci
-                </span>
-              ) : (
+              {!isCancelled && (
                 <button
-                  disabled={selectedFiles.length === 0}
-                  onClick={() => setConfirmPhotoModal(true)}
-                  className="px-4 py-2 rounded-xl bg-neutral-950 text-yellow-400 text-xs font-extrabold disabled:opacity-40"
+                  type="button"
+                  onClick={() => setAddonModal(true)}
+                  className="px-3.5 py-2 rounded-xl border border-neutral-950 text-neutral-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-neutral-100 shrink-0"
                 >
-                  Kirim {selectedFiles.length} Pilihan Foto
+                  <Plus className="w-3.5 h-3.5" /> Tambah Kuota / Add-on
                 </button>
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3" onContextMenu={(e) => e.preventDefault()}>
-              {booking.photos.map((p) => {
-                const picked = selectedFiles.includes(p.name);
+            {/* Ringkasan Kuota yang Jelas (Mobile Friendly) */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div className="rounded-xl bg-neutral-950 text-white p-3">
+                <p className="text-[10px] text-neutral-400 font-semibold uppercase">Tone Edit</p>
+                <p className="text-sm font-extrabold text-yellow-400 mt-0.5">
+                  {booking.has_all_tone_edit ? `Semua (${photos.length})` : `${effectiveSelectedFiles.length} / ${maxToneQuota}`}
+                </p>
+              </div>
+              <div className="rounded-xl bg-blue-50 border border-blue-200 p-3">
+                <p className="text-[10px] text-blue-700 font-semibold uppercase">Object Removal</p>
+                <p className="text-sm font-extrabold text-blue-950 mt-0.5">
+                  {removalNames.length} / {maxRemovalQuota}
+                </p>
+                <p className="text-[10px] text-blue-600">Termasuk di Tone Edit</p>
+              </div>
+              <div className="col-span-2 sm:col-span-1 rounded-xl bg-purple-50 border border-purple-200 p-3 flex sm:block items-center justify-between">
+                <div>
+                  <p className="text-[10px] text-purple-700 font-semibold uppercase">Detail Retouch</p>
+                  <p className="text-sm font-extrabold text-purple-950 mt-0.5">
+                    {retouchNames.length} / {maxRetouchQuota}
+                  </p>
+                </div>
+                {maxRetouchQuota === 0 && !booking.photo_selection_locked && (
+                  <button
+                    type="button"
+                    onClick={() => setAddonModal(true)}
+                    className="text-[11px] font-bold text-purple-700 underline sm:mt-0.5"
+                  >
+                    + Beli Slot
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Filter Tab Cepat + Tombol Kirim */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {[
+                  { id: "ALL", label: `Semua (${photos.length})` },
+                  { id: "SELECTED", label: `Terpilih (${effectiveSelectedFiles.length})` },
+                  { id: "REMOVAL", label: `Removal (${removalNames.length})` },
+                  ...(maxRetouchQuota > 0 || retouchNames.length > 0
+                    ? [{ id: "RETOUCH", label: `Retouch (${retouchNames.length})` }]
+                    : [])
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => { setPhotoFilter(f.id); setVisibleCount(PAGE_SIZE); }}
+                    className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition ${
+                      photoFilter === f.id
+                        ? "bg-neutral-950 text-yellow-400"
+                        : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              {booking.photo_selection_locked ? (
+                <span className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-neutral-100 text-neutral-600 text-xs font-bold shrink-0">
+                  <Lock className="w-3.5 h-3.5" /> Pilihan Terkunci
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={effectiveSelectedFiles.length === 0}
+                  onClick={() => setConfirmPhotoModal(true)}
+                  className="px-4 py-2.5 rounded-xl bg-neutral-950 text-yellow-400 text-xs font-extrabold disabled:opacity-40 shrink-0"
+                >
+                  Kirim Pilihan ({effectiveSelectedFiles.length} Foto)
+                </button>
+              )}
+            </div>
+
+            {/* Grid Foto (Ringan: sz=w400 + Load More) */}
+            {visiblePhotos.length === 0 ? (
+              <div className="py-10 text-center text-xs text-neutral-500 bg-neutral-50 rounded-xl border border-dashed">
+                Belum ada foto di kategori ini.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3" onContextMenu={(e) => e.preventDefault()}>
+                {visiblePhotos.map((p) => {
+                  const picked = effectiveSelectedFiles.includes(p.name);
+                  const isRemoval = removalMap[p.name] !== undefined;
+                  const isRetouch = retouchMap[p.name] !== undefined;
+
+                  return (
+                    <div
+                      key={p.id}
+                      onClick={() => setLightboxPhotoName(p.name)}
+                      className={`relative rounded-xl overflow-hidden cursor-pointer border-2 transition select-none bg-neutral-100 ${
+                        picked ? "border-yellow-400 ring-2 ring-yellow-400" : "border-neutral-200"
+                      }`}
+                    >
+                      <img
+                        src={`https://drive.google.com/thumbnail?id=${p.id}&sz=w400`}
+                        alt={p.name}
+                        loading="lazy"
+                        decoding="async"
+                        draggable={false}
+                        className="w-full aspect-[4/5] object-cover pointer-events-none"
+                      />
+
+                      {/* Watermark tipis */}
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                        <span className="text-white/25 font-extrabold text-xs sm:text-sm -rotate-12 tracking-widest">CIAOGRADS</span>
+                      </div>
+
+                      {/* Badge Kiri Atas (Zoom + Tag Removal/Retouch) */}
+                      <div className="absolute top-2 left-2 flex flex-col gap-1 pointer-events-none">
+                        <span className="w-6 h-6 rounded-full bg-black/55 text-white flex items-center justify-center">
+                          <ZoomIn className="w-3 h-3" />
+                        </span>
+                        {isRemoval && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[9px] font-extrabold shadow">
+                            REMOVAL
+                          </span>
+                        )}
+                        {isRetouch && (
+                          <span className="px-1.5 py-0.5 rounded bg-purple-600 text-white text-[9px] font-extrabold shadow">
+                            RETOUCH
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Tombol Centang Cepat Tone Edit (Pojok Kanan Atas) */}
+                      {!booking.photo_selection_locked && !booking.has_all_tone_edit && (
+                        <button
+                          type="button"
+                          aria-label="Pilih foto"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleTonePhoto(p.name);
+                          }}
+                          className={`absolute top-2 right-2 w-7 h-7 rounded-full flex items-center justify-center border-2 transition ${
+                            picked
+                              ? "bg-yellow-400 border-yellow-400 text-neutral-950 shadow"
+                              : "bg-black/45 border-white/80 text-white hover:bg-black/70"
+                          }`}
+                        >
+                          {picked && <Check className="w-4 h-4 stroke-[3]" />}
+                        </button>
+                      )}
+
+                      <div className="absolute bottom-0 inset-x-0 bg-black/75 text-white px-2 py-1.5 flex items-center justify-between text-[10px] sm:text-[11px]">
+                        <span className="truncate">{p.name}</span>
+                        {picked && <CheckCircle2 className="w-3.5 h-3.5 text-yellow-400 shrink-0 ml-1" />}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Tombol Load More agar 60+ foto tetap mulus di HP */}
+            {visibleCount < filteredPhotos.length && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+                  className="px-4 py-2 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-900 text-xs font-bold"
+                >
+                  Tampilkan {Math.min(PAGE_SIZE, filteredPhotos.length - visibleCount)} Foto Lagi (Tersisa {filteredPhotos.length - visibleCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(filteredPhotos.length)}
+                  className="px-3 py-2 rounded-xl text-neutral-500 hover:text-neutral-900 text-xs font-semibold"
+                >
+                  Tampilkan Semua
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Fullscreen Lightbox Zoom + Kontrol Tone, Removal & Retouch */}
+      {activeLightboxPhoto && (
+        <div
+          className="fixed inset-0 bg-black/95 z-50 flex flex-col justify-between select-none"
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {/* Top Bar */}
+          <div className="flex items-center justify-between gap-3 px-4 py-3 text-white bg-black/70 shrink-0">
+            <div className="min-w-0">
+              <p className="text-xs font-bold truncate">{activeLightboxPhoto.name}</p>
+              <p className="text-[11px] text-neutral-400">
+                Foto {activeLightboxIdx + 1} dari {filteredPhotos.length}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLightboxPhotoName(null)}
+              aria-label="Tutup tampilan penuh"
+              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Gambar Fullscreen + Navigasi Kiri/Kanan */}
+          <div className="relative flex-1 flex items-center justify-center px-2 sm:px-12 overflow-hidden min-h-0">
+            {filteredPhotos.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const prevIdx = (activeLightboxIdx - 1 + filteredPhotos.length) % filteredPhotos.length;
+                  setLightboxPhotoName(filteredPhotos[prevIdx].name);
+                }}
+                aria-label="Foto sebelumnya"
+                className="absolute left-2 sm:left-4 z-10 w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+            )}
+
+            <div className="relative max-w-full max-h-full flex items-center justify-center py-2">
+              <img
+                src={`https://drive.google.com/thumbnail?id=${activeLightboxPhoto.id}&sz=w1600`}
+                alt={activeLightboxPhoto.name}
+                draggable={false}
+                className="max-w-full max-h-[58vh] sm:max-h-[66vh] object-contain rounded-lg pointer-events-none"
+              />
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <span className="text-white/20 font-extrabold text-xl sm:text-3xl -rotate-12 tracking-widest">
+                  CIAOGRADS
+                </span>
+              </div>
+            </div>
+
+            {filteredPhotos.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextIdx = (activeLightboxIdx + 1) % filteredPhotos.length;
+                  setLightboxPhotoName(filteredPhotos[nextIdx].name);
+                }}
+                aria-label="Foto berikutnya"
+                className="absolute right-2 sm:right-4 z-10 w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+
+          {/* Bottom Control Panel (Mobile Friendly) */}
+          <div className="px-4 py-3.5 bg-neutral-950/95 border-t border-white/10 space-y-2.5 shrink-0">
+            {booking.photo_selection_locked ? (
+              <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-neutral-300">
+                <Lock className="w-4 h-4" />
+                <span>Pilihan Terkunci</span>
+                {effectiveSelectedFiles.includes(activeLightboxPhoto.name) && (
+                  <span className="px-2 py-0.5 rounded bg-yellow-400 text-neutral-950 font-bold">Tone Edit</span>
+                )}
+                {removalMap[activeLightboxPhoto.name] !== undefined && (
+                  <span className="px-2 py-0.5 rounded bg-blue-600 text-white font-bold">Object Removal</span>
+                )}
+                {retouchMap[activeLightboxPhoto.name] !== undefined && (
+                  <span className="px-2 py-0.5 rounded bg-purple-600 text-white font-bold">Detail Retouch</span>
+                )}
+              </div>
+            ) : (
+              <div className="max-w-lg mx-auto space-y-2">
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {/* Tombol Tone Edit */}
+                  {booking.has_all_tone_edit ? (
+                    <span className="px-3.5 py-2 rounded-xl bg-yellow-400/20 border border-yellow-400 text-yellow-300 text-xs font-bold inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4" /> All Tone Edit Aktif
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => toggleTonePhoto(activeLightboxPhoto.name)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition ${
+                        effectiveSelectedFiles.includes(activeLightboxPhoto.name)
+                          ? "bg-yellow-400 text-neutral-950"
+                          : "bg-white text-neutral-950 hover:bg-neutral-200"
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      {effectiveSelectedFiles.includes(activeLightboxPhoto.name) ? "Tone Dipilih" : "Pilih Tone Edit"}
+                    </button>
+                  )}
+
+                  {/* Tombol Object Removal */}
+                  <button
+                    type="button"
+                    onClick={() => toggleRemovalPhoto(activeLightboxPhoto.name)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 border transition ${
+                      removalMap[activeLightboxPhoto.name] !== undefined
+                        ? "bg-blue-600 border-blue-500 text-white"
+                        : "bg-white/10 border-white/20 text-white hover:bg-white/20"
+                    }`}
+                  >
+                    <Scissors className="w-3.5 h-3.5" />
+                    Removal ({removalNames.length}/{maxRemovalQuota})
+                  </button>
+
+                  {/* Tombol Detail Retouch */}
+                  <button
+                    type="button"
+                    onClick={() => toggleRetouchPhoto(activeLightboxPhoto.name)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 border transition ${
+                      retouchMap[activeLightboxPhoto.name] !== undefined
+                        ? "bg-purple-600 border-purple-500 text-white"
+                        : "bg-white/10 border-white/20 text-white hover:bg-white/20"
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {maxRetouchQuota > 0
+                      ? `Retouch (${retouchNames.length}/${maxRetouchQuota})`
+                      : "Beli Retouch"}
+                  </button>
+                </div>
+
+                {/* Input Catatan Opsional untuk Removal / Retouch */}
+                {removalMap[activeLightboxPhoto.name] !== undefined && (
+                  <input
+                    type="text"
+                    placeholder="Catatan Object Removal (misal: hapus orang di belakang kanan)..."
+                    value={removalMap[activeLightboxPhoto.name]}
+                    onChange={(e) =>
+                      setRemovalMap((prev) => ({ ...prev, [activeLightboxPhoto.name]: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-white/10 border border-blue-400/50 text-white placeholder:text-neutral-400 text-xs focus:outline-none focus:border-blue-400"
+                  />
+                )}
+                {retouchMap[activeLightboxPhoto.name] !== undefined && (
+                  <input
+                    type="text"
+                    placeholder="Catatan Detail Retouch (misal: rapikan kerah/rambut)..."
+                    value={retouchMap[activeLightboxPhoto.name]}
+                    onChange={(e) =>
+                      setRetouchMap((prev) => ({ ...prev, [activeLightboxPhoto.name]: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-white/10 border border-purple-400/50 text-white placeholder:text-neutral-400 text-xs focus:outline-none focus:border-purple-400"
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Additional Services (Langsung Bayar QRIS) */}
+      {addonModal && (
+        <div className="fixed inset-0 bg-black/75 z-50 flex items-end sm:items-center justify-center sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-lg w-full max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b flex items-center justify-between bg-neutral-950 text-white">
+              <div>
+                <h3 className="font-extrabold text-base flex items-center gap-2 text-yellow-400">
+                  <ShoppingBag className="w-4 h-4" /> Additional Services
+                </h3>
+                <p className="text-[11px] text-neutral-400">Tambahan kuota &amp; layanan langsung aktif setelah pembayaran QRIS.</p>
+              </div>
+              <button onClick={() => setAddonModal(false)} className="text-neutral-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-2.5 overflow-y-auto flex-1">
+              {postAddons.map((a) => {
+                const owned = isPostAddonOwned(a.id);
+                const qty = addonCart[a.id] || 0;
                 return (
                   <div
-                    key={p.id}
-                    onClick={() => togglePhoto(p.name)}
-                    className={`relative rounded-xl overflow-hidden cursor-pointer border-2 transition select-none ${picked ? "border-yellow-400 ring-2 ring-yellow-400" : "border-neutral-200"}`}
+                    key={a.id}
+                    className={`p-3.5 rounded-xl border transition flex items-start justify-between gap-3 ${
+                      owned
+                        ? "bg-green-50/60 border-green-200"
+                        : qty > 0
+                        ? "bg-yellow-50/60 border-neutral-950"
+                        : "bg-white border-neutral-200"
+                    }`}
                   >
-                    <img
-                      src={`https://drive.google.com/thumbnail?id=${p.id}&sz=w1000`}
-                      alt={p.name}
-                      loading="lazy"
-                      draggable={false}
-                      className="w-full aspect-[4/5] object-cover pointer-events-none"
-                    />
-                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                      <span className="text-white/25 font-extrabold text-sm -rotate-12 tracking-widest">CIAOGRADS</span>
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-extrabold text-neutral-950">{a.name}</p>
+                      <p className="text-[11px] text-neutral-600 mt-0.5 leading-snug">{a.description}</p>
+                      <p className="text-xs font-extrabold text-neutral-900 mt-1.5">
+                        {formatRupiah(a.price)}
+                        {a.unit !== "flat" ? ` / ${a.unit.replace("per_", "")}` : ""}
+                      </p>
                     </div>
-                    <div className="absolute bottom-0 inset-x-0 bg-black/70 text-white px-2.5 py-1.5 flex items-center justify-between text-[11px]">
-                      <span className="truncate">{p.name}</span>
-                      {picked && <CheckCircle2 className="w-4 h-4 text-yellow-400 shrink-0" />}
+
+                    <div className="shrink-0 self-center">
+                      {owned ? (
+                        <span className="px-2.5 py-1 rounded-lg bg-green-600 text-white text-[11px] font-bold">
+                          Aktif
+                        </span>
+                      ) : a.unit === "flat" ? (
+                        <button
+                          type="button"
+                          onClick={() => updateAddonCart(a)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
+                            qty > 0 ? "bg-neutral-950 text-yellow-400" : "bg-neutral-100 text-neutral-700"
+                          }`}
+                        >
+                          {qty > 0 ? "Dipilih" : "Tambah"}
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => updateAddonCart(a, -1)}
+                            className="w-7 h-7 rounded-lg bg-neutral-100 flex items-center justify-center"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="text-xs font-extrabold w-5 text-center">{qty}</span>
+                          <button
+                            type="button"
+                            onClick={() => updateAddonCart(a, 1)}
+                            className="w-7 h-7 rounded-lg bg-neutral-950 text-yellow-400 flex items-center justify-center"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
               })}
             </div>
+
+            <div className="px-5 py-3.5 border-t bg-neutral-50 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] text-neutral-500">Total Tambahan</p>
+                <p className="text-base font-extrabold text-neutral-950">{formatRupiah(addonCartTotal)}</p>
+              </div>
+              <button
+                type="button"
+                disabled={addonCartTotal <= 0 || actionLoading}
+                onClick={handleBuyAddons}
+                className="px-4 py-2.5 rounded-xl bg-neutral-950 text-yellow-400 font-extrabold text-xs sm:text-sm hover:bg-neutral-800 disabled:opacity-40 flex items-center gap-1.5"
+              >
+                {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
+                Bayar via QRIS
+              </button>
+            </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Modal Reschedule / Upgrade */}
       {editModal && (
-        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 relative">
+        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 relative my-auto max-h-[90vh] overflow-y-auto">
             <button onClick={() => setEditModal(null)} className="absolute top-4 right-4 text-neutral-400"><X className="w-5 h-5" /></button>
             {editModal === "reschedule" ? (
               <form onSubmit={handleReschedule} className="space-y-3">
                 <h3 className="font-extrabold text-lg">Reschedule Jadwal / Lokasi</h3>
                 <p className="text-xs text-neutral-500">
-                  Biaya reschedule <b>Rp150.000</b> (+ selisih transport/tiket jika lokasi baru lebih jauh) dibayar langsung via QRIS. Jadwal otomatis berubah setelah pembayaran lunas.
+                  Biaya reschedule <b>Rp150.000</b> (+ selisih transport/tiket jika lokasi baru lebih jauh; TMII Weekdays 45K / Weekend 55K) dibayar langsung via QRIS.
                 </p>
                 <div className="space-y-2.5">
                   <input required type="date" value={resForm.tanggalFoto} onChange={(e) => setResForm({ ...resForm, tanggalFoto: e.target.value })} className="w-1/2 sm:w-full px-3 py-2 rounded-xl border text-sm block" />
                   <input required type="time" value={resForm.waktuFoto} onChange={(e) => setResForm({ ...resForm, waktuFoto: e.target.value })} className="w-1/2 sm:w-full px-3 py-2 rounded-xl border text-sm block" />
                 </div>
-                <input required type="text" placeholder="Nama Lokasi Baru" value={resForm.namaLokasi} onChange={(e) => setResForm({ ...resForm, namaLokasi: e.target.value })} className="w-full px-3 py-2 rounded-xl border text-sm" />
-                <input required type="url" placeholder="Link Google Maps Baru" value={resForm.linkGmaps} onChange={(e) => setResForm({ ...resForm, linkGmaps: e.target.value })} className="w-full px-3 py-2 rounded-xl border text-sm" />
+                <LocationPicker
+                  namaLokasi={resForm.namaLokasi}
+                  lat={resForm.lat}
+                  lng={resForm.lng}
+                  linkGmaps={resForm.linkGmaps}
+                  onChange={(patch) => setResForm((prev) => ({ ...prev, ...patch }))}
+                />
                 <button type="submit" disabled={actionLoading} className="w-full py-2.5 rounded-xl bg-neutral-950 text-yellow-400 font-bold text-sm">
                   {actionLoading ? "Membuat QRIS..." : "Lanjut Bayar QRIS Reschedule"}
                 </button>
@@ -542,7 +1239,14 @@ export default function ClientTrack() {
         <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4">
             <h3 className="font-extrabold text-lg">Kirim Pilihan Foto?</h3>
-            <p className="text-xs text-neutral-600">Kamu memilih <b>{selectedFiles.length} foto</b>. Setelah dikirim, pilihan akan dikunci agar tim editor langsung memproses.</p>
+            <div className="bg-neutral-50 border rounded-xl p-3 text-xs space-y-1">
+              <p>• <b>Tone Edit:</b> {effectiveSelectedFiles.length} foto {booking.has_all_tone_edit ? "(All Tone Edit)" : `/ ${maxToneQuota}`}</p>
+              <p>• <b>Object Removal:</b> {removalNames.length} / {maxRemovalQuota} foto</p>
+              {maxRetouchQuota > 0 && <p>• <b>Detail Retouch:</b> {retouchNames.length} / {maxRetouchQuota} foto</p>}
+            </div>
+            <p className="text-xs text-neutral-600">
+              Setelah dikirim, pilihan akan dikunci agar tim editor langsung memproses.
+            </p>
             <div className="flex gap-2 justify-end">
               <button onClick={() => setConfirmPhotoModal(false)} className="px-4 py-2 rounded-xl border text-xs font-bold">Batal</button>
               <button onClick={handleSubmitPhotos} disabled={actionLoading} className="px-4 py-2 rounded-xl bg-neutral-950 text-yellow-400 text-xs font-extrabold">
@@ -553,13 +1257,15 @@ export default function ClientTrack() {
         </div>
       )}
 
-      {/* Modal QRIS (Reschedule / Upgrade / Pelunasan) */}
+      {/* Modal QRIS (Additional Services / Reschedule / Upgrade / Pelunasan) */}
       {qrisModal && (
         <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-6 text-center space-y-4 relative">
             <button onClick={() => setQrisModal(null)} className="absolute top-4 right-4 text-neutral-400"><X className="w-5 h-5" /></button>
             <span className="inline-block bg-yellow-400 text-neutral-950 text-xs font-extrabold px-3 py-1 rounded-full">
-              {qrisModal.paymentType === "RESCHEDULE"
+              {qrisModal.paymentType === "ADDON"
+                ? "QRIS ADDITIONAL SERVICES"
+                : qrisModal.paymentType === "RESCHEDULE"
                 ? "QRIS BIAYA RESCHEDULE"
                 : qrisModal.paymentType === "UPGRADE"
                 ? "QRIS UPGRADE PAKET"

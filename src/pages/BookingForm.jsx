@@ -3,9 +3,10 @@ import { useNavigate } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
 import {
   Camera, MapPin, Calendar, Clock, CheckCircle2, AlertTriangle,
-  Loader2, Plus, Minus, QrCode, X, Sparkles, ArrowUp
+  Loader2, Plus, Minus, QrCode, X, Sparkles, ArrowUp, Info
 } from "lucide-react";
 import { supabase, formatRupiah } from "../lib/supabase";
+import LocationPicker from "../components/LocationPicker";
 
 export default function BookingForm() {
   const navigate = useNavigate();
@@ -16,15 +17,15 @@ export default function BookingForm() {
   const [form, setForm] = useState({
     email: "", namaLengkap: "", noTelp: "", instagram: "",
     universitas: "", igMuaKebaya: "", namaLokasi: "", linkGmaps: "",
-    tanggalFoto: "", waktuFoto: "08:00"
+    lat: null, lng: null, tanggalFoto: "", waktuFoto: "08:00"
   });
   const [selectedPkgId, setSelectedPkgId] = useState("");
   const [addonQty, setAddonQty] = useState({});
 
-  // Kalkulasi Lokasi (Allogio + TMII)
+  // Kalkulasi Lokasi (Tugu Gading Serpong + TMII)
   const [locCalc, setLocCalc] = useState({
     checked: false, loading: false, error: "",
-    lat: null, lng: null, distanceKm: 0, transportFee: 0, isTmii: false, ticketFee: 0
+    lat: null, lng: null, distanceKm: 0, transportFee: 0, isTmii: false, isWeekend: false, ticketFee: 0
   });
 
   // Modal & Error State
@@ -74,9 +75,18 @@ export default function BookingForm() {
     });
   };
 
+  const handleLocationChange = (patch) => {
+    setForm((prev) => ({ ...prev, ...patch }));
+    setLocCalc((prev) => ({ ...prev, checked: false, error: "" }));
+  };
+
   const handleCalculateLocation = async () => {
-    if (!form.linkGmaps || !form.tanggalFoto) {
-      setErrorMsg("Isi Link Google Maps dan Tanggal Foto terlebih dahulu untuk menghitung ongkir & tiket.");
+    if (!form.tanggalFoto) {
+      setErrorMsg("Isi Tanggal Foto terlebih dahulu sebelum menghitung biaya lokasi.");
+      return;
+    }
+    if (!form.lat || !form.lng) {
+      setErrorMsg("Cari lokasi atau klik langsung di peta untuk menentukan titik pin lokasi.");
       return;
     }
     setErrorMsg("");
@@ -86,6 +96,9 @@ export default function BookingForm() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          lat: form.lat,
+          lng: form.lng,
+          namaLokasi: form.namaLokasi,
           linkGmaps: form.linkGmaps,
           tanggalFoto: form.tanggalFoto,
           isByOwner: tier === "package_owner"
@@ -250,7 +263,7 @@ export default function BookingForm() {
             <div className="bg-yellow-50 border border-yellow-300 text-neutral-900 px-3.5 py-2.5 rounded-xl text-xs flex items-start gap-2">
               <Sparkles className="w-4 h-4 text-yellow-600 shrink-0 mt-0.5" />
               <span>
-                Paket <b>By Owner</b> sudah termasuk <b>Dreamy Effect &amp; Flash/Strobist</b> serta <b>Free Transport</b> area GS, BSD, Alam Sutera – Senayan. Mohon konfirmasi ketersediaan jadwal owner via WA terlebih dahulu.
+                Paket <b>By Owner</b> sudah termasuk <b>Dreamy Effect &amp; Flash/Strobist</b> serta <b>Free Transport</b> area GS, BSD, Alam Sutera – Senayan (dihitung dari Tugu Gading Serpong). Mohon konfirmasi ketersediaan jadwal owner via WA terlebih dahulu.
               </span>
             </div>
           ) : (
@@ -320,6 +333,17 @@ export default function BookingForm() {
             Jadwal &amp; Lokasi Sesi
           </h2>
 
+          {/* Notes Lokasi & TMII */}
+          <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-3.5 text-xs text-neutral-700 space-y-1">
+            <p className="font-bold text-neutral-900 flex items-center gap-1.5">
+              <Info className="w-3.5 h-3.5 shrink-0" /> Catatan Lokasi:
+            </p>
+            <ul className="list-disc pl-5 space-y-0.5">
+              <li>Contoh lokasi populer: <b>Plataran Senayan / Hotel Mulia / TMII</b>.</li>
+              <li>Tiket masuk <b>TMII</b>: Weekdays <b>Rp45.000</b>, Weekend <b>Rp55.000</b> (otomatis ditambahkan saat lokasi TMII dipilih).</li>
+            </ul>
+          </div>
+
           <div className="space-y-4">
             <div>
               <label className="text-xs font-semibold text-neutral-600 flex items-center gap-1 mb-1">
@@ -337,17 +361,18 @@ export default function BookingForm() {
                 onChange={(e) => setForm({ ...form, waktuFoto: e.target.value })}
                 className="w-1/2 sm:w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm block" />
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <input required type="text" placeholder="Nama Lokasi / Gedung (misal: UMN / TMII) *" value={form.namaLokasi}
-                onChange={(e) => setForm({ ...form, namaLokasi: e.target.value })}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
-              <input required type="url" placeholder="Link Google Maps Lokasi *" value={form.linkGmaps}
-                onChange={(e) => { setForm({ ...form, linkGmaps: e.target.value }); setLocCalc((p) => ({ ...p, checked: false })); }}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm" />
-            </div>
+
+            {/* Peta Interaktif Cari & Pin Lokasi (Gratis Permanen) */}
+            <LocationPicker
+              namaLokasi={form.namaLokasi}
+              lat={form.lat}
+              lng={form.lng}
+              linkGmaps={form.linkGmaps}
+              onChange={handleLocationChange}
+            />
           </div>
 
-          <div className="space-y-2.5">
+          <div className="space-y-2.5 pt-1">
             <button
               type="button"
               onClick={handleCalculateLocation}
@@ -375,10 +400,12 @@ export default function BookingForm() {
                 <CheckCircle2 className="w-4 h-4 shrink-0" /> Lokasi berhasil diverifikasi — silakan lanjut bayar di bawah
               </p>
               {tier === "package_owner" && (
-                <p>Jarak dari Allogio: <b>{locCalc.distanceKm} km</b> → Transport Fee: <b>{formatRupiah(locCalc.transportFee)}</b></p>
+                <p>Jarak dari Tugu Gading Serpong: <b>{locCalc.distanceKm} km</b> → Transport Fee: <b>{formatRupiah(locCalc.transportFee)}</b></p>
               )}
               {locCalc.isTmii && (
-                <p>Area TMII terdeteksi → Tiket Masuk TMII: <b>{formatRupiah(locCalc.ticketFee)}</b></p>
+                <p>
+                  Area TMII terdeteksi ({locCalc.isWeekend ? "Weekend" : "Weekdays"}) → Tiket Masuk TMII: <b>{formatRupiah(locCalc.ticketFee)}</b>
+                </p>
               )}
             </div>
           )}

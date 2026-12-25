@@ -48,6 +48,10 @@ export default function AdminDashboard() {
     setExpenses(ex || []);
     setPricelist(pr || []);
     setWaTemplates(st?.value || []);
+    if (selectedBooking) {
+      const updated = (b || []).find((x) => x.id === selectedBooking.id);
+      if (updated) setSelectedBooking(updated);
+    }
   };
 
   useEffect(() => { if (session) fetchAll(); }, [session]);
@@ -59,9 +63,14 @@ export default function AdminDashboard() {
   };
 
   const handleUpdateStatus = async (id, booking_status) => {
-    await supabase.from("bookings").update({ booking_status }).eq("id", id);
-    setBookings((prev) => prev.map((b) => (b.id === id ? { ...b, booking_status } : b)));
-    if (selectedBooking?.id === id) setSelectedBooking((p) => ({ ...p, booking_status }));
+    const patch = { booking_status };
+    // Catat tanggal selesai untuk perhitungan masa simpan GDrive 1 bulan / 2 tahun
+    if (booking_status === "COMPLETED") {
+      patch.completed_at = new Date().toISOString();
+    }
+    await supabase.from("bookings").update(patch).eq("id", id);
+    setBookings((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+    if (selectedBooking?.id === id) setSelectedBooking((p) => ({ ...p, ...patch }));
     showToast("Status booking diperbarui.");
   };
 
@@ -86,10 +95,11 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleCopyLightroom = (files) => {
-    const text = (files || []).map((f) => f.replace(/\.[^/.]+$/, "")).join(", ");
+  const handleCopyLightroom = (files, label = "Tone Edit") => {
+    const names = (files || []).map((f) => (typeof f === "string" ? f : f.name));
+    const text = names.map((f) => f.replace(/\.[^/.]+$/, "")).join(", ");
     navigator.clipboard.writeText(text);
-    showToast("Daftar nama file disalin untuk filter Lightroom!");
+    showToast(`Daftar ${label} disalin untuk filter Lightroom!`);
   };
 
   const handleAddExpense = async (e) => {
@@ -105,7 +115,6 @@ export default function AdminDashboard() {
     showToast(`Harga "${item.name}" disimpan.`);
   };
 
-  // Login Screen
   if (!session) {
     return (
       <div className="min-h-screen bg-neutral-950 flex items-center justify-center p-4">
@@ -265,13 +274,26 @@ export default function AdminDashboard() {
       {/* Modal Detail Booking */}
       {selectedBooking && (
         <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 space-y-4 relative my-auto">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 space-y-4 relative my-auto max-h-[90vh] overflow-y-auto">
             <button onClick={() => setSelectedBooking(null)} className="absolute top-4 right-4 text-neutral-400"><X className="w-5 h-5" /></button>
             <div>
               <p className="text-xs font-bold text-neutral-400">{selectedBooking.booking_code}</p>
               <h3 className="font-extrabold text-lg">{selectedBooking.nama_lengkap}</h3>
               <p className="text-xs text-neutral-600">{selectedBooking.package_name} • {selectedBooking.tanggal_foto} ({String(selectedBooking.waktu_foto).slice(0, 5)})</p>
             </div>
+
+            {/* Badge Additional Services Aktif */}
+            {(selectedBooking.has_all_tone_edit || selectedBooking.has_carousel_edit || selectedBooking.has_all_raw_files || selectedBooking.has_2year_storage || selectedBooking.extra_tone_quota > 0 || selectedBooking.extra_removal_quota > 0 || selectedBooking.detail_retouch_quota > 0) && (
+              <div className="flex flex-wrap gap-1.5">
+                {selectedBooking.has_all_tone_edit && <span className="px-2 py-0.5 rounded-full bg-neutral-950 text-yellow-400 text-[10px] font-bold">All Tone Edit</span>}
+                {selectedBooking.extra_tone_quota > 0 && <span className="px-2 py-0.5 rounded-full bg-yellow-100 text-neutral-900 text-[10px] font-bold">+{selectedBooking.extra_tone_quota} Extra Tone</span>}
+                {selectedBooking.extra_removal_quota > 0 && <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-900 text-[10px] font-bold">+{selectedBooking.extra_removal_quota} Extra Removal</span>}
+                {selectedBooking.detail_retouch_quota > 0 && <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 text-[10px] font-bold">{selectedBooking.detail_retouch_quota} Detail Retouch</span>}
+                {selectedBooking.has_carousel_edit && <span className="px-2 py-0.5 rounded-full bg-pink-100 text-pink-900 text-[10px] font-bold">Carousel / Feeds</span>}
+                {selectedBooking.has_all_raw_files && <span className="px-2 py-0.5 rounded-full bg-neutral-200 text-neutral-900 text-[10px] font-bold">All RAW Files</span>}
+                {selectedBooking.has_2year_storage && <span className="px-2 py-0.5 rounded-full bg-green-100 text-green-900 text-[10px] font-bold">2-Year Storage</span>}
+              </div>
+            )}
 
             {/* Update Status */}
             <div>
@@ -282,8 +304,8 @@ export default function AdminDashboard() {
               </select>
             </div>
 
-            {/* Sync Foto & Copy Lightroom */}
-            <div className="bg-neutral-50 p-3.5 rounded-xl border space-y-2.5">
+            {/* Sync Foto & Daftar Pilihan Lengkap */}
+            <div className="bg-neutral-50 p-3.5 rounded-xl border space-y-3">
               <div className="flex flex-wrap gap-2">
                 <button onClick={() => handleSyncPhotos(selectedBooking.id)} disabled={syncingId === selectedBooking.id}
                   className="px-3.5 py-2 rounded-xl bg-neutral-950 text-yellow-400 text-xs font-bold flex items-center gap-1.5">
@@ -300,15 +322,54 @@ export default function AdminDashboard() {
                 </a>
               </div>
 
+              {/* Tone Edit */}
               {(selectedBooking.selected_photos || []).length > 0 && (
                 <div className="pt-2 border-t space-y-1.5">
-                  <p className="text-xs font-bold">Foto Pilihan Klien ({selectedBooking.selected_photos.length} file):</p>
-                  <p className="text-[11px] bg-white p-2 rounded border max-h-24 overflow-y-auto font-mono">
+                  <p className="text-xs font-bold">Foto Tone Edit ({selectedBooking.selected_photos.length} file):</p>
+                  <p className="text-[11px] bg-white p-2 rounded border max-h-20 overflow-y-auto font-mono">
                     {selectedBooking.selected_photos.join(", ")}
                   </p>
-                  <button onClick={() => handleCopyLightroom(selectedBooking.selected_photos)}
+                  <button onClick={() => handleCopyLightroom(selectedBooking.selected_photos, "Tone Edit")}
                     className="px-3 py-1.5 rounded-lg bg-yellow-400 text-neutral-950 text-xs font-extrabold inline-flex items-center gap-1.5">
-                    <Copy className="w-3.5 h-3.5" /> Copy untuk Filter Lightroom
+                    <Copy className="w-3.5 h-3.5" /> Copy Filter Lightroom (Tone)
+                  </button>
+                </div>
+              )}
+
+              {/* Object Removal */}
+              {(selectedBooking.removal_photos || []).length > 0 && (
+                <div className="pt-2 border-t space-y-1.5">
+                  <p className="text-xs font-bold text-blue-800">Object Removal ({selectedBooking.removal_photos.length} file):</p>
+                  <div className="bg-white p-2 rounded border max-h-28 overflow-y-auto space-y-1 text-[11px]">
+                    {selectedBooking.removal_photos.map((r, i) => (
+                      <p key={i} className="font-mono">
+                        <b>{typeof r === "string" ? r : r.name}</b>
+                        {r?.note ? ` — "${r.note}"` : ""}
+                      </p>
+                    ))}
+                  </div>
+                  <button onClick={() => handleCopyLightroom(selectedBooking.removal_photos, "Object Removal")}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5">
+                    <Copy className="w-3.5 h-3.5" /> Copy Filter Lightroom (Removal)
+                  </button>
+                </div>
+              )}
+
+              {/* Detail Retouch */}
+              {(selectedBooking.retouch_photos || []).length > 0 && (
+                <div className="pt-2 border-t space-y-1.5">
+                  <p className="text-xs font-bold text-purple-800">Detail Retouch ({selectedBooking.retouch_photos.length} file):</p>
+                  <div className="bg-white p-2 rounded border max-h-28 overflow-y-auto space-y-1 text-[11px]">
+                    {selectedBooking.retouch_photos.map((r, i) => (
+                      <p key={i} className="font-mono">
+                        <b>{typeof r === "string" ? r : r.name}</b>
+                        {r?.note ? ` — "${r.note}"` : ""}
+                      </p>
+                    ))}
+                  </div>
+                  <button onClick={() => handleCopyLightroom(selectedBooking.retouch_photos, "Detail Retouch")}
+                    className="px-3 py-1.5 rounded-lg bg-purple-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5">
+                    <Copy className="w-3.5 h-3.5" /> Copy Filter Lightroom (Retouch)
                   </button>
                 </div>
               )}
