@@ -42,12 +42,14 @@ async function getDrivingDistanceKm(destLat, destLng) {
   return Number((straight * 1.3).toFixed(1));
 }
 
-// Hitung transport fee khusus By Owner (Free GS, BSD, Alam Sutera - Senayan <= 25 km)
+// Hitung transport fee khusus By Owner dari Tugu Gading Serpong:
+// <= 25 km: Gratis | 25-50 km: 100K | 50-100 km: 150K | 100-200 km: 300K
 function calculateOwnerTransportFee(distanceKm) {
   if (distanceKm <= 25) return 0;
-  if (distanceKm <= 35) return 50000;
   if (distanceKm <= 50) return 100000;
-  return 150000;
+  if (distanceKm <= 100) return 150000;
+  if (distanceKm <= 200) return 300000;
+  return 300000;
 }
 
 // Ambil koordinat akurat dari link Google Maps (prioritaskan !3d!4d = pin asli)
