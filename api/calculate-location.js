@@ -50,22 +50,27 @@ function calculateOwnerTransportFee(distanceKm) {
   return 150000;
 }
 
-// Fallback parser jika ada request lama yang hanya mengirim linkGmaps
+// Ambil koordinat akurat dari link Google Maps (prioritaskan !3d!4d = pin asli)
 async function extractCoordsFromGmaps(linkGmaps) {
   if (!linkGmaps) return null;
-  let targetUrl = linkGmaps;
+  let targetUrl = linkGmaps.trim();
 
-  if (linkGmaps.includes("maps.app.goo.gl") || linkGmaps.includes("goo.gl/maps")) {
+  if (targetUrl.includes("maps.app.goo.gl") || targetUrl.includes("goo.gl/maps")) {
     try {
-      const resp = await fetch(linkGmaps, { redirect: "follow" });
+      const resp = await fetch(targetUrl, {
+        redirect: "follow",
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; CiaoGradsBot/1.0)"
+        }
+      });
       if (resp.url) targetUrl = resp.url;
     } catch {}
   }
 
   const patterns = [
-    /@(-?\d+\.\d+),(-?\d+\.\d+)/,
+    /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
     /[?&]q=(-?\d+\.\d+),(-?\d+\.\d+)/,
-    /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/
+    /@(-?\d+\.\d+),(-?\d+\.\d+)/
   ];
   for (const regex of patterns) {
     const m = targetUrl.match(regex);
@@ -84,8 +89,26 @@ export default async function handler(req, res) {
       namaLokasi = "",
       linkGmaps = "",
       tanggalFoto,
-      isByOwner = false
+      isByOwner = false,
+      resolveOnly = false
     } = req.body || {};
+
+    // Mode khusus untuk resolve pin link Google Maps dari LocationPicker
+    if (resolveOnly) {
+      if (!linkGmaps) {
+        return res.status(400).json({ error: "Link Google Maps kosong." });
+      }
+      const parsed = await extractCoordsFromGmaps(linkGmaps);
+      if (!parsed) {
+        return res.status(400).json({ error: "Gagal membaca koordinat dari link Google Maps tersebut." });
+      }
+      return res.status(200).json({
+        ok: true,
+        lat: parsed.lat,
+        lng: parsed.lng,
+        resolvedUrl: parsed.resolvedUrl
+      });
+    }
 
     if (!tanggalFoto) {
       return res.status(400).json({ error: "Tanggal foto wajib diisi terlebih dahulu." });

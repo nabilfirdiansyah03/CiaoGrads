@@ -6,19 +6,17 @@ import { Search, MapPin, Loader2, ExternalLink } from "lucide-react";
 // Titik default peta: Tugu Gading Serpong
 const DEFAULT_CENTER = { lat: -6.2386, lng: 106.6462 };
 
-// Shortcut lokasi populer (1 klik langsung pasang pin)
+// Shortcut lokasi populer (resolve langsung dari link Google Maps asli agar 100% akurat)
 const POPULAR_PRESETS = [
   {
     label: "Plataran Senayan",
     namaLokasi: "Hutan Kota by Plataran (Senayan)",
-    lat: -6.22412,
-    lng: 106.80582
+    gmapsUrl: "https://maps.app.goo.gl/SwpmTKwm1J31ZVMU8"
   },
   {
     label: "Hotel Mulia Senayan",
     namaLokasi: "Hotel Mulia Senayan",
-    lat: -6.22152,
-    lng: 106.79884
+    gmapsUrl: "https://maps.app.goo.gl/HFQaLthuVr2sCGuw7"
   },
   {
     label: "TMII",
@@ -153,13 +151,48 @@ export default function LocationPicker({
     } else {
       markerRef.current.setLatLng(pos);
     }
-    mapRef.current.setView(pos, 15, { animate: true });
+    mapRef.current.setView(pos, 16, { animate: true });
   }, [lat, lng]);
 
-  // Pencarian 3 lapis gratis tanpa API key: ArcGIS -> Photon -> Nominatim
+  // Helper resolve link Google Maps lewat backend agar akurat
+  const resolveGmapsLink = async (url, fallbackName = null) => {
+    setSearching(true);
+    setSearchError("");
+    setResults([]);
+    try {
+      const res = await fetch("/api/calculate-location", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ linkGmaps: url, resolveOnly: true })
+      }).then((r) => r.json());
+
+      if (res.error || !res.lat || !res.lng) {
+        throw new Error(res.error || "Gagal membaca titik dari link Google Maps.");
+      }
+
+      onChange({
+        ...(fallbackName ? { namaLokasi: fallbackName } : {}),
+        lat: Number(res.lat.toFixed(6)),
+        lng: Number(res.lng.toFixed(6)),
+        linkGmaps: url
+      });
+    } catch (err) {
+      setSearchError(err.message);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  // Pencarian 3 lapis gratis tanpa API key (+ support paste link Google Maps langsung)
   const handleSearch = async () => {
     const rawQ = query.trim();
     if (!rawQ) return;
+
+    // Jika user menempelkan link Google Maps langsung di kotak cari
+    if (/^https?:\/\/.*(google\.com\/maps|goo\.gl\/maps|maps\.app\.goo\.gl)/i.test(rawQ)) {
+      await resolveGmapsLink(rawQ);
+      return;
+    }
 
     const aliasMatch = SEARCH_ALIASES[rawQ.toLowerCase()];
     const q = aliasMatch || rawQ;
@@ -171,7 +204,7 @@ export default function LocationPicker({
     try {
       let items = [];
 
-      // 1. ArcGIS World Geocoder (Gratis tanpa API key untuk search interaktif, POI Indonesia sangat lengkap)
+      // 1. ArcGIS World Geocoder
       try {
         const arcgisUrl = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(q)}&countryCode=IDN&location=${DEFAULT_CENTER.lng},${DEFAULT_CENTER.lat}&maxLocations=5&outFields=PlaceName,Place_addr&f=json`;
         const aRes = await fetch(arcgisUrl).then((r) => r.json());
@@ -228,7 +261,7 @@ export default function LocationPicker({
       }
 
       if (items.length === 0) {
-        setSearchError("Lokasi tidak ditemukan. Coba ketik nama gedung/area sekitar, atau klik langsung titiknya di peta.");
+        setSearchError("Lokasi tidak ditemukan. Coba ketik nama gedung/area sekitar, paste link Google Maps, atau klik langsung di peta.");
       } else {
         setResults(items);
       }
@@ -252,10 +285,16 @@ export default function LocationPicker({
     setQuery(item.title);
   };
 
-  const handleSelectPreset = (preset) => {
+  const handleSelectPreset = async (preset) => {
     setResults([]);
     setSearchError("");
     setQuery(preset.namaLokasi);
+
+    if (preset.gmapsUrl) {
+      await resolveGmapsLink(preset.gmapsUrl, preset.namaLokasi);
+      return;
+    }
+
     onChange({
       namaLokasi: preset.namaLokasi,
       lat: preset.lat,
@@ -288,8 +327,9 @@ export default function LocationPicker({
           <button
             key={p.label}
             type="button"
+            disabled={searching}
             onClick={() => handleSelectPreset(p)}
-            className="px-2.5 py-1 rounded-full bg-neutral-100 hover:bg-yellow-200 text-neutral-800 text-[11px] font-bold transition"
+            className="px-2.5 py-1 rounded-full bg-neutral-100 hover:bg-yellow-200 text-neutral-800 text-[11px] font-bold transition disabled:opacity-50"
           >
             + {p.label}
           </button>
@@ -306,7 +346,7 @@ export default function LocationPicker({
             <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Cari di peta (misal: Plataran Senayan, Hotel Mulia, TMII)..."
+              placeholder="Cari nama tempat atau paste link Google Maps..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
