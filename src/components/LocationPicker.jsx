@@ -6,6 +6,36 @@ import { Search, MapPin, Loader2, ExternalLink } from "lucide-react";
 // Titik default peta: Tugu Gading Serpong
 const DEFAULT_CENTER = { lat: -6.2386, lng: 106.6462 };
 
+// Shortcut lokasi populer (1 klik langsung pasang pin)
+const POPULAR_PRESETS = [
+  {
+    label: "Plataran Senayan",
+    namaLokasi: "Hutan Kota by Plataran (Senayan)",
+    lat: -6.22412,
+    lng: 106.80582
+  },
+  {
+    label: "Hotel Mulia Senayan",
+    namaLokasi: "Hotel Mulia Senayan",
+    lat: -6.22152,
+    lng: 106.79884
+  },
+  {
+    label: "TMII",
+    namaLokasi: "Taman Mini Indonesia Indah (TMII)",
+    lat: -6.30245,
+    lng: 106.89516
+  }
+];
+
+// Alias lokal agar kata kunci umum di Indonesia tetap ketemu
+const SEARCH_ALIASES = {
+  "plataran senayan": "Hutan Kota by Plataran",
+  "tmii": "Taman Mini Indonesia Indah",
+  "gbk": "Gelora Bung Karno Senayan",
+  "umn": "Universitas Multimedia Nusantara"
+};
+
 const createCustomPin = () =>
   L.divIcon({
     className: "ciaograds-map-pin",
@@ -126,10 +156,14 @@ export default function LocationPicker({
     mapRef.current.setView(pos, 15, { animate: true });
   }, [lat, lng]);
 
-  // Pencarian lokasi via Photon (Komoot/OSM) + fallback Nominatim (100% gratis tanpa API key)
+  // Pencarian 3 lapis gratis tanpa API key: ArcGIS -> Photon -> Nominatim
   const handleSearch = async () => {
-    const q = query.trim();
-    if (!q) return;
+    const rawQ = query.trim();
+    if (!rawQ) return;
+
+    const aliasMatch = SEARCH_ALIASES[rawQ.toLowerCase()];
+    const q = aliasMatch || rawQ;
+
     setSearching(true);
     setSearchError("");
     setResults([]);
@@ -137,43 +171,64 @@ export default function LocationPicker({
     try {
       let items = [];
 
-      // 1. Coba Photon (cepat & bagus untuk POI di Indonesia)
+      // 1. ArcGIS World Geocoder (Gratis tanpa API key untuk search interaktif, POI Indonesia sangat lengkap)
       try {
-        const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${DEFAULT_CENTER.lat}&lon=${DEFAULT_CENTER.lng}&limit=5`;
-        const pRes = await fetch(photonUrl).then((r) => r.json());
-        if (Array.isArray(pRes?.features) && pRes.features.length > 0) {
-          items = pRes.features.map((f, idx) => {
-            const props = f.properties || {};
-            const title = props.name || props.street || q;
-            const sub = [props.district, props.city, props.state].filter(Boolean).join(", ");
-            return {
-              id: `ph-${idx}`,
-              title,
-              subtitle: sub,
-              lat: f.geometry.coordinates[1],
-              lng: f.geometry.coordinates[0]
-            };
-          });
+        const arcgisUrl = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(q)}&countryCode=IDN&location=${DEFAULT_CENTER.lng},${DEFAULT_CENTER.lat}&maxLocations=5&outFields=PlaceName,Place_addr&f=json`;
+        const aRes = await fetch(arcgisUrl).then((r) => r.json());
+        if (Array.isArray(aRes?.candidates) && aRes.candidates.length > 0) {
+          items = aRes.candidates
+            .filter((c) => c.location && typeof c.location.y === "number" && typeof c.location.x === "number")
+            .map((c, idx) => ({
+              id: `arc-${idx}`,
+              title: c.attributes?.PlaceName || c.address.split(",")[0],
+              subtitle: c.attributes?.Place_addr || c.address,
+              lat: c.location.y,
+              lng: c.location.x
+            }));
         }
       } catch {}
 
-      // 2. Fallback ke Nominatim jika Photon kosong
+      // 2. Fallback ke Photon (Komoot / OSM)
       if (items.length === 0) {
-        const nomUrl = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=id&limit=5&q=${encodeURIComponent(q)}`;
-        const nRes = await fetch(nomUrl, { headers: { "Accept-Language": "id" } }).then((r) => r.json());
-        if (Array.isArray(nRes) && nRes.length > 0) {
-          items = nRes.map((n, idx) => ({
-            id: `nom-${idx}`,
-            title: n.display_name.split(",")[0],
-            subtitle: n.display_name.split(",").slice(1, 4).join(",").trim(),
-            lat: Number(n.lat),
-            lng: Number(n.lon)
-          }));
-        }
+        try {
+          const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${DEFAULT_CENTER.lat}&lon=${DEFAULT_CENTER.lng}&limit=5`;
+          const pRes = await fetch(photonUrl).then((r) => r.json());
+          if (Array.isArray(pRes?.features) && pRes.features.length > 0) {
+            items = pRes.features.map((f, idx) => {
+              const props = f.properties || {};
+              const title = props.name || props.street || q;
+              const sub = [props.district, props.city, props.state].filter(Boolean).join(", ");
+              return {
+                id: `ph-${idx}`,
+                title,
+                subtitle: sub,
+                lat: f.geometry.coordinates[1],
+                lng: f.geometry.coordinates[0]
+              };
+            });
+          }
+        } catch {}
+      }
+
+      // 3. Fallback ke Nominatim (OSM)
+      if (items.length === 0) {
+        try {
+          const nomUrl = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=id&limit=5&q=${encodeURIComponent(q)}`;
+          const nRes = await fetch(nomUrl, { headers: { "Accept-Language": "id" } }).then((r) => r.json());
+          if (Array.isArray(nRes) && nRes.length > 0) {
+            items = nRes.map((n, idx) => ({
+              id: `nom-${idx}`,
+              title: n.display_name.split(",")[0],
+              subtitle: n.display_name.split(",").slice(1, 4).join(",").trim(),
+              lat: Number(n.lat),
+              lng: Number(n.lon)
+            }));
+          }
+        } catch {}
       }
 
       if (items.length === 0) {
-        setSearchError("Lokasi tidak ditemukan. Coba kata kunci lain atau klik langsung di peta.");
+        setSearchError("Lokasi tidak ditemukan. Coba ketik nama gedung/area sekitar, atau klik langsung titiknya di peta.");
       } else {
         setResults(items);
       }
@@ -197,9 +252,21 @@ export default function LocationPicker({
     setQuery(item.title);
   };
 
+  const handleSelectPreset = (preset) => {
+    setResults([]);
+    setSearchError("");
+    setQuery(preset.namaLokasi);
+    onChange({
+      namaLokasi: preset.namaLokasi,
+      lat: preset.lat,
+      lng: preset.lng,
+      linkGmaps: `https://www.google.com/maps?q=${preset.lat},${preset.lng}`
+    });
+  };
+
   return (
     <div className="space-y-3">
-      {/* Nama Lokasi (bisa diketik/diedit bebas) */}
+      {/* Nama Lokasi */}
       <div>
         <label className="text-xs font-semibold text-neutral-600 block mb-1">
           Nama Lokasi / Venue *
@@ -212,6 +279,21 @@ export default function LocationPicker({
           onChange={(e) => onChange({ namaLokasi: e.target.value })}
           className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 focus:border-neutral-950 focus:outline-none text-sm"
         />
+      </div>
+
+      {/* Shortcut Lokasi Populer */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] font-semibold text-neutral-500 mr-1">Lokasi populer:</span>
+        {POPULAR_PRESETS.map((p) => (
+          <button
+            key={p.label}
+            type="button"
+            onClick={() => handleSelectPreset(p)}
+            className="px-2.5 py-1 rounded-full bg-neutral-100 hover:bg-yellow-200 text-neutral-800 text-[11px] font-bold transition"
+          >
+            + {p.label}
+          </button>
+        ))}
       </div>
 
       {/* Kotak Pencarian Peta */}
