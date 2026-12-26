@@ -197,8 +197,11 @@ export default function BookingForm() {
             <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-widest bg-yellow-400 text-neutral-950 px-2.5 py-1 rounded">
               <Camera className="w-3.5 h-3.5" /> Booking Form 2027
             </span>
-            <h1 className="text-2xl sm:text-3xl font-extrabold mt-2 tracking-tight">CIAOGRADS.</h1>
-            <p className="text-neutral-400 text-sm mt-1">
+            <img
+  src="/logo.webp"
+  alt="CiaoGrads"
+  className="h-14 sm:h-20 w-auto object-contain mx-auto"
+/>    <p className="text-neutral-400 text-sm mt-1">
               Booking sesi foto wisuda dengan pembayaran Full Payment QRIS otomatis (50% Refund Policy maks. H-3).
             </p>
           </div>

@@ -265,19 +265,45 @@ export default function AdminDashboard() {
     return list;
   }, [bookings, search, queueTab]);
 
-  if (!session) {
+ if (!session) {
     return (
       <div className="min-h-screen bg-neutral-950 flex items-center justify-center p-4">
-        <form onSubmit={handleLogin} className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4">
-          <h1 className="text-xl font-extrabold">Admin CiaoGrads</h1>
-          {toast && <p className="text-xs text-red-600">{toast}</p>}
-          <input required type="email" placeholder="Email Admin" value={loginForm.email}
-            onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
-            className="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
-          <input required type="password" placeholder="Password" value={loginForm.password}
-            onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
-            className="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
-          <button type="submit" className="w-full py-2.5 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-sm">Masuk Dashboard</button>
+        <form onSubmit={handleLogin} className="bg-white rounded-2xl max-w-sm w-full overflow-hidden shadow-2xl">
+          <div className="bg-neutral-950 px-6 py-6 text-center border-b-4 border-yellow-400">
+            <img
+              src="/logo.webp"
+              alt="CiaoGrads"
+              className="h-14 sm:h-16 w-auto object-contain mx-auto"
+            />
+            <p className="text-[11px] font-bold tracking-widest text-yellow-400 uppercase mt-2">
+              Admin Dashboard
+            </p>
+          </div>
+          <div className="p-6 space-y-4">
+            {toast && <p className="text-xs text-red-600 font-semibold">{toast}</p>}
+            <input
+              required
+              type="email"
+              placeholder="Email Admin"
+              value={loginForm.email}
+              onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border text-sm"
+            />
+            <input
+              required
+              type="password"
+              placeholder="Password"
+              value={loginForm.password}
+              onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border text-sm"
+            />
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-sm hover:bg-yellow-300 transition"
+            >
+              Masuk Dashboard
+            </button>
+          </div>
         </form>
       </div>
     );
@@ -321,8 +347,16 @@ export default function AdminDashboard() {
       {/* Navbar */}
       <nav className="bg-neutral-950 text-white px-4 py-4 border-b-4 border-yellow-400">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <span className="font-extrabold text-lg tracking-tight">CIAOGRADS <span className="text-yellow-400">ADMIN</span></span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/logo.webp"
+              alt="CiaoGrads"
+              className="h-10 sm:h-12 w-auto object-contain"
+            />
+            <span className="px-2 py-0.5 rounded bg-yellow-400 text-neutral-950 text-[10px] font-extrabold tracking-wider">
+              ADMIN
+            </span>
+          </div>    <div className="flex items-center gap-2">
             {[
               { id: "bookings", label: "Booking", icon: ClipboardList },
               { id: "finance", label: "Keuangan", icon: Wallet },

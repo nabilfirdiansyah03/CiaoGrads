@@ -565,11 +565,16 @@ export default function ClientTrack() {
 
   return (
     <div className="min-h-screen bg-neutral-50 pb-24">
-      <header className="bg-neutral-950 text-white py-6 px-4 border-b-4 border-yellow-400">
+     <header className="bg-neutral-950 text-white py-5 px-4 border-b-4 border-yellow-400">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
-          <div>
+          <div className="space-y-1">
+            <img
+              src="/logo.webp"
+              alt="CiaoGrads"
+              className="h-10 sm:h-12 w-auto object-contain mb-2"
+            />
             <p className="text-xs font-bold text-yellow-400 tracking-wider">{booking.booking_code}</p>
-            <h1 className="text-xl font-extrabold mt-0.5">{booking.nama_lengkap}</h1>
+            <h1 className="text-xl font-extrabold leading-tight">{booking.nama_lengkap}</h1>
             <p className="text-xs text-neutral-400">{booking.universitas} • {booking.package_name}</p>
           </div>
           <span className={`px-3 py-1 rounded-full text-xs font-extrabold shrink-0 ${paymentBadge.cls}`}>
