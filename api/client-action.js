@@ -71,7 +71,7 @@ export default async function handler(req, res) {
       return res.status(404).json({ error: "Booking tidak ditemukan" });
     }
 
-    // 1. SUBMIT PILIHAN FOTO + OBJECT REMOVAL + DETAIL RETOUCH
+    // 1. SUBMIT PILIHAN FOTO + OBJECT REMOVAL + DETAIL RETOUCH + NOTIF EMAIL ADMIN
     if (action === "SUBMIT_PHOTOS") {
       if (booking.photo_selection_locked) {
         return res.status(400).json({ error: "Pilihan foto sudah terkunci." });
@@ -121,13 +121,32 @@ export default async function handler(req, res) {
           removal_photos: removalPhotos,
           retouch_photos: retouchPhotos,
           photo_selection_locked: true,
-          booking_status: "PHOTO_SELECTED"
+          booking_status: "PHOTO_SELECTED",
+          photo_selected_at: new Date().toISOString()
         })
         .eq("id", booking.id)
         .select()
         .single();
 
       if (error) throw error;
+
+      // Kirim notifikasi email otomatis ke CiaoGrads & Govin via GAS
+      if (process.env.GAS_WEBAPP_URL) {
+        try {
+          await fetch(process.env.GAS_WEBAPP_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              secret: process.env.GAS_SECRET_KEY,
+              action: "ON_PHOTOS_SELECTED",
+              booking: updated
+            })
+          });
+        } catch (gasErr) {
+          console.error("GAS notify photos selected error:", gasErr.message);
+        }
+      }
+
       return res.status(200).json({ ok: true, booking: updated });
     }
 

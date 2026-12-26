@@ -43,13 +43,12 @@ async function getDrivingDistanceKm(destLat, destLng) {
 }
 
 // Hitung transport fee khusus By Owner dari Tugu Gading Serpong:
-// <= 25 km: Gratis | 25-50 km: 100K | 50-100 km: 150K | 100-200 km: 300K
+// 0 - 34.9 km: Gratis | 35 - 49.9 km: 50K | 50 - 99.9 km: 100K | >= 100 km (Non-Jabodeta): 500K
 function calculateOwnerTransportFee(distanceKm) {
-  if (distanceKm <= 25) return 0;
-  if (distanceKm <= 50) return 100000;
-  if (distanceKm <= 100) return 150000;
-  if (distanceKm <= 200) return 300000;
-  return 300000;
+  if (distanceKm < 35) return 0;
+  if (distanceKm < 50) return 50000;
+  if (distanceKm < 100) return 100000;
+  return 500000;
 }
 
 // Ambil koordinat akurat dari link Google Maps (prioritaskan !3d!4d = pin asli)
@@ -137,6 +136,7 @@ export default async function handler(req, res) {
 
     // 1. Hitung jarak dari Tugu Gading Serpong
     const distanceKm = await getDrivingDistanceKm(lat, lng);
+    const isNonJabodeta = distanceKm >= 100;
     const transportFee = isByOwner ? calculateOwnerTransportFee(distanceKm) : 0;
 
     // 2. Deteksi area TMII (berdasarkan radius koordinat ATAU nama lokasi/link)
@@ -158,6 +158,7 @@ export default async function handler(req, res) {
       lat,
       lng,
       distanceKm,
+      isNonJabodeta,
       transportFee,
       isTmii,
       isWeekend,
