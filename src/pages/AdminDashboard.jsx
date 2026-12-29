@@ -35,6 +35,7 @@ export default function AdminDashboard() {
   const [queueTab, setQueueTab] = useState("ACTIVE"); // ACTIVE | PHOTO_SELECTED | EDITING | COMPLETED | CANCELLED | ALL
 
   const [bookings, setBookings] = useState([]);
+  const [pendingPayments, setPendingPayments] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [pricelist, setPricelist] = useState([]);
   const [waTemplates, setWaTemplates] = useState([]);
@@ -49,10 +50,11 @@ export default function AdminDashboard() {
   const [copiedKey, setCopiedKey] = useState("");
   const [syncingId, setSyncingId] = useState(null);
   const [refundLoading, setRefundLoading] = useState(false);
+  const [approvingId, setApprovingId] = useState(null);
 
   const showToast = (msg) => {
     setToast(msg);
-    setTimeout(() => setToast(""), 3000);
+    setTimeout(() => setToast(""), 3500);
   };
 
   useEffect(() => {
@@ -62,16 +64,18 @@ export default function AdminDashboard() {
   }, []);
 
   const fetchAll = async () => {
-    const [{ data: b }, { data: ex }, { data: pr }, { data: st }] = await Promise.all([
+    const [{ data: b }, { data: ex }, { data: pr }, { data: st }, { data: pp }] = await Promise.all([
       supabase.from("bookings").select("*").order("created_at", { ascending: false }),
       supabase.from("expenses").select("*").order("tanggal", { ascending: false }),
       supabase.from("pricing_config").select("*").order("sort_order"),
-      supabase.from("app_settings").select("*").eq("key", "wa_templates").single()
+      supabase.from("app_settings").select("*").eq("key", "wa_templates").single(),
+      supabase.from("payments").select("*").eq("status", "PENDING").order("created_at", { ascending: true })
     ]);
     setBookings(b || []);
     setExpenses(ex || []);
     setPricelist(pr || []);
     setWaTemplates(st?.value || []);
+    setPendingPayments(pp || []);
     if (selectedBooking) {
       const updated = (b || []).find((x) => x.id === selectedBooking.id);
       if (updated) setSelectedBooking(updated);
@@ -84,6 +88,32 @@ export default function AdminDashboard() {
     e.preventDefault();
     const { error } = await supabase.auth.signInWithPassword(loginForm);
     if (error) showToast("Login gagal: " + error.message);
+  };
+
+  const handleApprovePayment = async (paymentId, action = "APPROVE") => {
+    setApprovingId(paymentId);
+    try {
+      const res = await fetch("/api/admin-approve-payment", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({ paymentId, action })
+      }).then((r) => r.json());
+      if (res.error) throw new Error(res.error);
+
+      showToast(
+        action === "REJECT"
+          ? "Pembayaran pending dibatalkan."
+          : "Pembayaran di-approve! Invoice & update otomatis terkirim ke email klien."
+      );
+      await fetchAll();
+    } catch (err) {
+      showToast("Gagal memproses: " + err.message);
+    } finally {
+      setApprovingId(null);
+    }
   };
 
   const handleUpdateStatus = async (id, booking_status) => {
@@ -205,7 +235,6 @@ export default function AdminDashboard() {
     showToast(`Harga "${item.name}" disimpan.`);
   };
 
-  // Hitung jumlah tiap kategori antrian
   const queueCounts = useMemo(() => {
     return {
       ACTIVE: bookings.filter((b) => ACTIVE_STATUSES.includes(b.booking_status)).length,
@@ -217,7 +246,6 @@ export default function AdminDashboard() {
     };
   }, [bookings]);
 
-  // Filter & Sorting per kategori (FIFO untuk Antrian Foto & Antrian Edit)
   const displayedBookings = useMemo(() => {
     const q = search.trim().toLowerCase();
     let list = bookings.filter((b) => {
@@ -233,24 +261,20 @@ export default function AdminDashboard() {
     });
 
     if (queueTab === "PHOTO_SELECTED") {
-      // FIFO: yang selesai pilih foto duluan ada di paling atas
       list = [...list].sort(
         (a, b) => new Date(a.photo_selected_at || a.created_at) - new Date(b.photo_selected_at || b.created_at)
       );
     } else if (queueTab === "EDITING") {
-      // FIFO: yang masuk antrian editing duluan ada di paling atas
       list = [...list].sort(
         (a, b) =>
           new Date(a.editing_started_at || a.photo_selected_at || a.created_at) -
           new Date(b.editing_started_at || b.photo_selected_at || b.created_at)
       );
     } else if (queueTab === "COMPLETED") {
-      // History: selesai terbaru di atas
       list = [...list].sort(
         (a, b) => new Date(b.completed_at || b.created_at) - new Date(a.completed_at || a.created_at)
       );
     } else if (queueTab === "CANCELLED") {
-      // Refund yang belum ditransfer (REQUESTED) selalu di paling atas
       list = [...list].sort((a, b) => {
         const aReq = a.refund_status === "REQUESTED" ? 0 : 1;
         const bReq = b.refund_status === "REQUESTED" ? 0 : 1;
@@ -258,14 +282,13 @@ export default function AdminDashboard() {
         return new Date(b.refund_requested_at || b.created_at) - new Date(a.refund_requested_at || a.created_at);
       });
     } else if (queueTab === "ACTIVE") {
-      // Jadwal sesi terdekat di atas
       list = [...list].sort((a, b) => String(a.tanggal_foto).localeCompare(String(b.tanggal_foto)));
     }
 
     return list;
   }, [bookings, search, queueTab]);
 
- if (!session) {
+  if (!session) {
     return (
       <div className="min-h-screen bg-neutral-950 flex items-center justify-center p-4">
         <form onSubmit={handleLogin} className="bg-white rounded-2xl max-w-sm w-full overflow-hidden shadow-2xl">
@@ -309,7 +332,6 @@ export default function AdminDashboard() {
     );
   }
 
-  // Filter Keuangan Bulanan / Tahunan
   const matchPeriod = (dateStr) => {
     const d = new Date(dateStr);
     if (d.getFullYear() !== Number(selectedYear)) return false;
@@ -325,6 +347,7 @@ export default function AdminDashboard() {
   const totalKeluar = finExpenses.reduce((s, e) => s + Number(e.nominal || 0), 0);
 
   const pendingRefundCount = bookings.filter((b) => b.refund_status === "REQUESTED").length;
+  const totalActionBadge = pendingPayments.length + pendingRefundCount + queueCounts.PHOTO_SELECTED;
   const isQueueMode = queueTab === "PHOTO_SELECTED" || queueTab === "EDITING";
 
   const QUEUE_TABS = [
@@ -345,7 +368,7 @@ export default function AdminDashboard() {
       )}
 
       {/* Navbar */}
-      <nav className="bg-neutral-950 text-white px-4 py-4 border-b-4 border-yellow-400">
+      <nav className="bg-neutral-950 text-white px-4 py-3.5 border-b-4 border-yellow-400">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <img
@@ -356,7 +379,8 @@ export default function AdminDashboard() {
             <span className="px-2 py-0.5 rounded bg-yellow-400 text-neutral-950 text-[10px] font-extrabold tracking-wider">
               ADMIN
             </span>
-          </div>    <div className="flex items-center gap-2">
+          </div>
+          <div className="flex items-center gap-2">
             {[
               { id: "bookings", label: "Booking", icon: ClipboardList },
               { id: "finance", label: "Keuangan", icon: Wallet },
@@ -365,9 +389,9 @@ export default function AdminDashboard() {
               <button key={t.id} onClick={() => setTab(t.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 ${tab === t.id ? "bg-yellow-400 text-neutral-950" : "bg-neutral-800 text-neutral-300"}`}>
                 <t.icon className="w-3.5 h-3.5" /> {t.label}
-                {t.id === "bookings" && (pendingRefundCount + queueCounts.PHOTO_SELECTED) > 0 && (
+                {t.id === "bookings" && totalActionBadge > 0 && (
                   <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-red-600 text-white text-[10px] font-extrabold">
-                    {pendingRefundCount + queueCounts.PHOTO_SELECTED}
+                    {totalActionBadge}
                   </span>
                 )}
               </button>
@@ -381,7 +405,77 @@ export default function AdminDashboard() {
         {/* TAB 1: BOOKINGS & ANTRIAN */}
         {tab === "bookings" && (
           <div className="space-y-4">
-            {/* Banner Pengingat Cepat */}
+            {/* PANEL PENDING TRANSFER MANUAL (MUNCUL OTOMATIS JIKA ADA PAYMENT PENDING) */}
+            {pendingPayments.length > 0 && (
+              <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs sm:text-sm font-extrabold text-amber-950 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    Pending Transfer Manual ({pendingPayments.length}) — Cek Mutasi BCA 4621042569
+                  </p>
+                </div>
+                <div className="space-y-2.5">
+                  {pendingPayments.map((p) => {
+                    const bk = bookings.find((x) => x.id === p.booking_id);
+                    const meta = p.metadata || {};
+                    return (
+                      <div key={p.id} className="bg-white rounded-xl p-3.5 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1 text-xs min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded bg-neutral-950 text-yellow-400 text-[10px] font-extrabold">
+                              {p.payment_type || "BOOKING BARU"}
+                            </span>
+                            <span className="font-mono font-bold text-neutral-500">{bk?.booking_code || p.order_id}</span>
+                            <span className="text-[11px] text-neutral-400">• {formatDateTimeID(p.created_at)}</span>
+                          </div>
+                          <p className="font-extrabold text-sm text-neutral-950">
+                            {bk?.nama_lengkap || "-"} ({bk?.universitas || "-"})
+                          </p>
+                          <p className="text-neutral-600">
+                            Nominal cek mutasi: <b className="text-green-700 text-sm">{formatRupiah(p.amount)}</b>
+                          </p>
+                          {p.payment_type === "RESCHEDULE" && (
+                            <p className="text-[11px] text-neutral-500">
+                              Jadwal baru: {meta.tanggal_foto} {meta.waktu_foto} • {meta.nama_lokasi}
+                            </p>
+                          )}
+                          {p.payment_type === "UPGRADE" && (
+                            <p className="text-[11px] text-neutral-500">Upgrade ke: {meta.package_name}</p>
+                          )}
+                          {p.payment_type === "ADDON" && Array.isArray(meta.items) && (
+                            <p className="text-[11px] text-neutral-500">
+                              Add-on: {meta.items.map((it) => `${it.name}${it.qty > 1 ? ` x${it.qty}` : ""}`).join(", ")}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={approvingId === p.id}
+                            onClick={() => handleApprovePayment(p.id, "REJECT")}
+                            className="px-3 py-2 rounded-xl border border-red-300 text-red-600 text-xs font-bold hover:bg-red-50 disabled:opacity-50"
+                          >
+                            Tolak
+                          </button>
+                          <button
+                            type="button"
+                            disabled={approvingId === p.id}
+                            onClick={() => handleApprovePayment(p.id, "APPROVE")}
+                            className="px-3.5 py-2 rounded-xl bg-green-600 text-white text-xs font-extrabold hover:bg-green-700 inline-flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            {approvingId === p.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                            Approve &amp; Kirim Email
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Banner Pengingat Refund */}
             {pendingRefundCount > 0 && queueTab !== "CANCELLED" && (
               <button
                 type="button"
@@ -471,7 +565,6 @@ export default function AdminDashboard() {
                   >
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="flex items-start gap-2.5 min-w-0">
-                        {/* Nomor Urut Antrian FIFO (#1, #2, ...) */}
                         {isQueueMode && (
                           <div className="w-8 h-8 rounded-xl bg-neutral-950 text-yellow-400 font-extrabold text-xs flex items-center justify-center shrink-0 mt-0.5">
                             #{idx + 1}
@@ -517,7 +610,6 @@ export default function AdminDashboard() {
                       </div>
                     </div>
 
-                    {/* Info Tambahan Khusus Antrian Foto / Editing / Selesai */}
                     {queueTab === "PHOTO_SELECTED" && (
                       <div className="flex flex-wrap items-center justify-between gap-2 bg-yellow-50 border border-yellow-200 rounded-xl px-3 py-2 text-[11px]">
                         <span className="text-neutral-700">

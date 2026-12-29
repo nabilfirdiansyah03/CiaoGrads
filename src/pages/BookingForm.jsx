@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
 import {
   Camera, MapPin, Calendar, Clock, CheckCircle2, AlertTriangle,
-  Loader2, Plus, Minus, QrCode, X, Sparkles, ArrowUp, Info
+  Loader2, Plus, Minus, CreditCard, X, Sparkles, ArrowUp, Info, Copy, Check
 } from "lucide-react";
 import { supabase, formatRupiah } from "../lib/supabase";
 import LocationPicker from "../components/LocationPicker";
@@ -32,6 +32,36 @@ export default function BookingForm() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [qrisModal, setQrisModal] = useState(null);
+  const [copiedField, setCopiedField] = useState("");
+
+  const handleCopyValue = async (text, key) => {
+    const str = String(text || "");
+    if (!str) return;
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(str);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = str;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {}
+    }
+    if (ok) {
+      setCopiedField(key);
+      setTimeout(() => setCopiedField(""), 2000);
+    }
+  };
 
   useEffect(() => {
     supabase.from("pricing_config").select("*").eq("is_active", true).order("sort_order")
@@ -165,9 +195,9 @@ export default function BookingForm() {
     }
   };
 
-  // Polling status pembayaran QRIS tiap 4 detik
+  // Polling status pembayaran QRIS tiap 4 detik (nonaktif saat mode transfer manual)
   useEffect(() => {
-    if (!qrisModal?.bookingCode) return;
+    if (!qrisModal?.bookingCode || qrisModal?.manualPayment) return;
     const timer = setInterval(async () => {
       try {
         const res = await fetch(`/api/get-booking?code=${qrisModal.bookingCode}`).then((r) => r.json());
@@ -198,11 +228,12 @@ export default function BookingForm() {
               <Camera className="w-3.5 h-3.5" /> Booking Form 2027
             </span>
             <img
-  src="/logo.webp"
-  alt="CiaoGrads"
-  className="h-14 sm:h-20 w-auto object-contain mx-auto"
-/>    <p className="text-neutral-400 text-sm mt-1">
-              Booking sesi foto wisuda dengan pembayaran Full Payment QRIS otomatis (50% Refund Policy maks. H-3).
+              src="/logo.webp"
+              alt="CiaoGrads"
+              className="h-14 sm:h-20 w-auto object-contain mx-auto"
+            />
+            <p className="text-neutral-400 text-sm mt-1">
+              Booking sesi foto wisuda dengan pembayaran Full Payment (50% Refund Policy maks. H-3).
             </p>
           </div>
         </div>
@@ -389,7 +420,7 @@ export default function BookingForm() {
               <div className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
                 <p className="leading-snug">
-                  Wajib klik tombol di atas terlebih dahulu agar tombol <b>Bayar via QRIS</b> aktif.
+                  Wajib klik tombol di atas terlebih dahulu agar tombol <b>Lanjut Pembayaran</b> aktif.
                 </p>
               </div>
             )}
@@ -447,38 +478,102 @@ export default function BookingForm() {
               disabled={submitting || !locCalc.checked}
               className="px-4 sm:px-5 py-2.5 sm:py-3 rounded-xl bg-yellow-400 text-neutral-950 font-extrabold text-xs sm:text-sm hover:bg-yellow-300 flex items-center gap-1.5 sm:gap-2 shrink-0 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <QrCode className="w-4 h-4" />}
-              Bayar via QRIS
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
+              Lanjut Pembayaran
             </button>
           </div>
         </div>
       </form>
 
-      {/* Custom Modal QRIS */}
+      {/* Custom Modal Pembayaran (Transfer Manual BCA / QRIS Midtrans) */}
       {qrisModal && (
-        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 text-center space-y-4 relative">
+        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 text-center space-y-4 relative my-auto">
             <button onClick={() => setQrisModal(null)} className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-900">
               <X className="w-5 h-5" />
             </button>
             <div className="inline-flex items-center gap-1.5 bg-yellow-400 text-neutral-950 text-xs font-extrabold px-3 py-1 rounded-full">
-              QRIS OTOMATIS • FULL PAYMENT
+              {qrisModal.manualPayment ? "TRANSFER MANUAL • FULL PAYMENT" : "QRIS OTOMATIS • FULL PAYMENT"}
             </div>
             <h3 className="font-extrabold text-xl">{formatRupiah(qrisModal.amount || qrisModal.dpAmount || totalHarga)}</h3>
             <p className="text-xs text-neutral-500">Kode Booking: <b>{qrisModal.bookingCode}</b></p>
 
-            <div className="bg-neutral-50 p-4 rounded-xl border border-neutral-200 flex justify-center">
-              {qrisModal.qrisUrl ? (
-                <img src={qrisModal.qrisUrl} alt="QRIS Payment" className="w-56 h-56 object-contain" />
-              ) : (
-                <QRCodeSVG value={qrisModal.qrisString || ""} size={220} />
-              )}
-            </div>
+            {qrisModal.manualPayment ? (
+              <div className="space-y-3 text-left">
+                <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-900 space-y-1">
+                  <p className="font-extrabold">Harap Transfer ke Rekening Berikut:</p>
+                  <p>Nominal harus sesuai agar cepat diverifikasi oleh admin.</p>
+                </div>
 
-            <div className="flex items-center justify-center gap-2 text-xs text-neutral-600">
-              <Loader2 className="w-4 h-4 animate-spin text-yellow-500" />
-              Menunggu pembayaran... otomatis berpindah setelah lunas.
-            </div>
+                <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-3.5 space-y-2.5 text-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-neutral-500">Bank</span>
+                    <span className="font-extrabold">{qrisModal.bankName || "BCA"}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs text-neutral-500 block">Nomor Rekening</span>
+                      <span className="font-mono font-extrabold text-base">{qrisModal.accountNumber || "4621042569"}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyValue(qrisModal.accountNumber || "4621042569", "rek")}
+                      className="px-2.5 py-1.5 rounded-lg bg-neutral-950 text-yellow-400 text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                    >
+                      {copiedField === "rek" ? <><Check className="w-3 h-3" /> Tersalin</> : <><Copy className="w-3 h-3" /> Salin</>}
+                    </button>
+                  </div>
+                  {qrisModal.accountHolder && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-neutral-500">Atas Nama</span>
+                      <span className="font-bold">{qrisModal.accountHolder}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between pt-2 border-t gap-2">
+                    <div>
+                      <span className="text-xs text-neutral-500 block">Nominal Transfer</span>
+                      <span className="font-extrabold text-base text-neutral-950">
+                        {formatRupiah(qrisModal.amount || qrisModal.dpAmount || totalHarga)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyValue(String(Math.round(qrisModal.amount || qrisModal.dpAmount || totalHarga)), "nom")}
+                      className="px-2.5 py-1.5 rounded-lg bg-yellow-400 text-neutral-950 text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0"
+                    >
+                      {copiedField === "nom" ? <><Check className="w-3 h-3" /> Tersalin</> : <><Copy className="w-3 h-3" /> Salin</>}
+                    </button>
+                  </div>
+                </div>
+
+                <p className="text-xs text-neutral-600 leading-relaxed text-center">
+                  Status booking kamu saat ini <b>Pending (Menunggu Konfirmasi Admin)</b>. Setelah transfer dicek &amp; di-approve admin, <b>email invoice berisi Link Tracking</b> akan otomatis dikirim ke email kamu.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setQrisModal(null)}
+                  className="w-full py-2.5 rounded-xl bg-neutral-950 text-yellow-400 font-extrabold text-xs hover:bg-neutral-800"
+                >
+                  Saya Mengerti, Tutup
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="bg-neutral-50 p-4 rounded-xl border border-neutral-200 flex justify-center">
+                  {qrisModal.qrisUrl ? (
+                    <img src={qrisModal.qrisUrl} alt="QRIS Payment" className="w-56 h-56 object-contain" />
+                  ) : (
+                    <QRCodeSVG value={qrisModal.qrisString || ""} size={220} />
+                  )}
+                </div>
+
+                <div className="flex items-center justify-center gap-2 text-xs text-neutral-600">
+                  <Loader2 className="w-4 h-4 animate-spin text-yellow-500" />
+                  Menunggu pembayaran... otomatis berpindah setelah lunas.
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

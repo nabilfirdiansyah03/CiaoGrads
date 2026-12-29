@@ -123,40 +123,48 @@ export default async function handler(req, res) {
 
     if (bookErr) throw bookErr;
 
-    // 4. Buat transaksi QRIS Midtrans sebesar 100% totalHarga
+    // 4. Cek mode pembayaran: MANUAL (Transfer BCA) vs MIDTRANS (QRIS)
     const orderId = `${bookingCode}-FULL`;
-    const chargeUrl =
-      process.env.MIDTRANS_IS_PRODUCTION === "true"
-        ? "https://api.midtrans.com/v2/charge"
-        : "https://api.sandbox.midtrans.com/v2/charge";
+    const manualPayment = process.env.PAYMENT_MODE === "MANUAL";
+    let qrisUrl = null;
+    let qrisString = null;
 
-    const auth = Buffer.from(process.env.MIDTRANS_SERVER_KEY + ":").toString("base64");
-    const midtransRes = await fetch(chargeUrl, {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${auth}`,
-        "Content-Type": "application/json",
-        Accept: "application/json"
-      },
-      body: JSON.stringify({
-        payment_type: "qris",
-        transaction_details: {
-          order_id: orderId,
-          gross_amount: Math.round(totalHarga)
+    if (!manualPayment) {
+      const chargeUrl =
+        process.env.MIDTRANS_IS_PRODUCTION === "true"
+          ? "https://api.midtrans.com/v2/charge"
+          : "https://api.sandbox.midtrans.com/v2/charge";
+
+      const auth = Buffer.from(process.env.MIDTRANS_SERVER_KEY + ":").toString("base64");
+      const midtransRes = await fetch(chargeUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${auth}`,
+          "Content-Type": "application/json",
+          Accept: "application/json"
         },
-        customer_details: {
-          first_name: namaLengkap,
-          email,
-          phone: noTelp
-        }
-      })
-    }).then((r) => r.json());
+        body: JSON.stringify({
+          payment_type: "qris",
+          transaction_details: {
+            order_id: orderId,
+            gross_amount: Math.round(totalHarga)
+          },
+          customer_details: {
+            first_name: namaLengkap,
+            email,
+            phone: noTelp
+          }
+        })
+      }).then((r) => r.json());
 
-    if (midtransRes.status_code !== "201" && midtransRes.status_code !== "200") {
-      throw new Error(midtransRes.status_message || "Gagal membuat QRIS Midtrans.");
+      if (midtransRes.status_code !== "201" && midtransRes.status_code !== "200") {
+        throw new Error(midtransRes.status_message || "Gagal membuat QRIS Midtrans.");
+      }
+
+      const qrisAction = (midtransRes.actions || []).find((a) => a.name === "generate-qr-code");
+      qrisUrl = qrisAction?.url || null;
+      qrisString = midtransRes.qr_string || null;
     }
-
-    const qrisAction = (midtransRes.actions || []).find((a) => a.name === "generate-qr-code");
 
     // 5. Simpan record pembayaran ke tabel payments
     const { error: payErr } = await supabase.from("payments").insert({
@@ -174,8 +182,12 @@ export default async function handler(req, res) {
       orderId,
       amount: totalHarga,
       dpAmount: totalHarga,
-      qrisUrl: qrisAction?.url || null,
-      qrisString: midtransRes.qr_string || null
+      manualPayment,
+      bankName: process.env.MANUAL_BANK_NAME || "BCA",
+      accountNumber: process.env.MANUAL_BANK_NUMBER || "4621042569",
+      accountHolder: process.env.MANUAL_BANK_HOLDER || "CiaoGrads",
+      qrisUrl,
+      qrisString
     });
   } catch (err) {
     console.error("create-booking error:", err);

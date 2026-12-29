@@ -14,6 +14,17 @@ function getDaysUntilSession(tanggalFoto) {
 }
 
 async function createMidtransQris(orderId, amount, booking) {
+  if (process.env.PAYMENT_MODE === "MANUAL") {
+    return {
+      manualPayment: true,
+      bankName: process.env.MANUAL_BANK_NAME || "BCA",
+      accountNumber: process.env.MANUAL_BANK_NUMBER || "4621042569",
+      accountHolder: process.env.MANUAL_BANK_HOLDER || "CiaoGrads",
+      qrisUrl: null,
+      qrisString: null
+    };
+  }
+
   const chargeUrl =
     process.env.MIDTRANS_IS_PRODUCTION === "true"
       ? "https://api.midtrans.com/v2/charge"
@@ -47,6 +58,7 @@ async function createMidtransQris(orderId, amount, booking) {
 
   const qrisAction = (resp.actions || []).find((a) => a.name === "generate-qr-code");
   return {
+    manualPayment: false,
     qrisUrl: qrisAction?.url || null,
     qrisString: resp.qr_string || null
   };
@@ -150,7 +162,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, booking: updated });
     }
 
-    // 2. BELI ADDITIONAL SERVICES DI HALAMAN TRACKER -> LANGSUNG QRIS
+    // 2. BELI ADDITIONAL SERVICES DI HALAMAN TRACKER -> QRIS / TRANSFER MANUAL
     if (action === "BUY_ADDONS") {
       if (booking.booking_status === "CANCELLED") {
         return res.status(400).json({ error: "Booking yang dibatalkan tidak dapat menambah layanan." });
@@ -266,7 +278,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, booking: updated });
     }
 
-    // 4. RESCHEDULE -> BUAT QRIS DULU
+    // 4. RESCHEDULE -> QRIS / TRANSFER MANUAL
     if (action === "RESCHEDULE") {
       const rescheduleFeeAdd = 150000;
       const newTransport = Number(payload.transportFee ?? booking.transport_fee ?? 0);
@@ -306,7 +318,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // 5. UPGRADE PAKET -> BUAT QRIS SELISIH HARGA DULU
+    // 5. UPGRADE PAKET -> QRIS / TRANSFER MANUAL
     if (action === "UPGRADE_PACKAGE") {
       const { data: newPkg, error: pkgErr } = await supabase
         .from("pricing_config")
