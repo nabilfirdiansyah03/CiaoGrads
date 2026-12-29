@@ -222,20 +222,18 @@ export default function BookingForm() {
     <div className="min-h-screen bg-neutral-50 pb-40">
       {/* Header */}
       <header className="bg-neutral-950 text-white py-8 px-4 border-b-4 border-yellow-400">
-        <div className="max-w-3xl mx-auto flex items-center justify-between">
-          <div>
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-widest bg-yellow-400 text-neutral-950 px-2.5 py-1 rounded">
-              <Camera className="w-3.5 h-3.5" /> Booking Form 2027
-            </span>
-            <img
-              src="/logo.webp"
-              alt="CiaoGrads"
-              className="h-14 sm:h-20 w-auto object-contain mx-auto"
-            />
-            <p className="text-neutral-400 text-sm mt-1">
-              Booking sesi foto wisuda dengan pembayaran Full Payment (50% Refund Policy maks. H-3).
-            </p>
-          </div>
+        <div className="max-w-3xl mx-auto flex flex-col items-center text-center">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-widest bg-yellow-400 text-neutral-950 px-2.5 py-1 rounded">
+            <Camera className="w-3.5 h-3.5" /> Booking Form 2027
+          </span>
+          <img
+            src="/logo.webp"
+            alt="CiaoGrads"
+            className="h-14 sm:h-20 w-auto object-contain mx-auto mt-3"
+          />
+          <p className="text-neutral-400 text-sm mt-2 max-w-md">
+            Booking sesi foto wisuda dengan pembayaran Full Payment (50% Refund Policy maks. H-3).
+          </p>
         </div>
       </header>
 
