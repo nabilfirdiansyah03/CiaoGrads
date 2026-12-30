@@ -232,8 +232,7 @@ export default function BookingForm() {
             className="h-14 sm:h-20 w-auto object-contain mx-auto mt-3"
           />
           <p className="text-neutral-400 text-sm mt-2 max-w-md">
-            Booking sesi foto wisuda dengan pembayaran Full Payment (50% Refund Policy maks. H-3).
-          </p>
+            Booking sesi foto dilakukan dengan pembayaran penuh di awal. Pembatalan maksimal H-3 akan mendapatkan refund sebesar 50% dari total pembayaran.          </p>
         </div>
       </header>
 
