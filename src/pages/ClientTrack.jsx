@@ -4,7 +4,7 @@ import { QRCodeSVG } from "qrcode.react";
 import {
   CheckCircle2, Check, Clock, Calendar, MapPin, CreditCard, RefreshCw,
   ArrowUpCircle, Image as ImageIcon, Loader2, Lock, X, XCircle,
-  ExternalLink, AlertTriangle, Info, ZoomIn, Copy,
+  ExternalLink, AlertTriangle, Info, ZoomIn, Copy, Folder,
   Sparkles, Scissors, ShoppingBag, Plus, Minus, HardDrive, Ban
 } from "lucide-react";
 import { supabase, formatRupiah } from "../lib/supabase";
@@ -82,6 +82,7 @@ export default function ClientTrack() {
   const [removalMap, setRemovalMap] = useState({});
   const [retouchMap, setRetouchMap] = useState({});
   const [photoFilter, setPhotoFilter] = useState("ALL");
+  const [activeFolder, setActiveFolder] = useState("ALL");
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const handleCopyValue = async (text, key) => {
@@ -216,12 +217,34 @@ export default function ClientTrack() {
   const removalNames = Object.keys(removalMap);
   const retouchNames = Object.keys(retouchMap);
 
+  const hasSubfolders = useMemo(
+    () => photos.some((p) => Boolean(p.folder)),
+    [photos]
+  );
+
+  const folderList = useMemo(() => {
+    const map = new Map();
+    photos.forEach((p) => {
+      const key = p.folder || "";
+      map.set(key, (map.get(key) || 0) + 1);
+    });
+    return Array.from(map.entries()).map(([key, count]) => ({
+      key,
+      label: key || "Folder Utama",
+      count
+    }));
+  }, [photos]);
+
   const filteredPhotos = useMemo(() => {
-    if (photoFilter === "SELECTED") return photos.filter((p) => effectiveSelectedFiles.includes(p.name));
-    if (photoFilter === "REMOVAL") return photos.filter((p) => removalMap[p.name] !== undefined);
-    if (photoFilter === "RETOUCH") return photos.filter((p) => retouchMap[p.name] !== undefined);
-    return photos;
-  }, [photos, photoFilter, effectiveSelectedFiles, removalMap, retouchMap]);
+    let list = photos;
+    if (hasSubfolders && activeFolder !== "ALL") {
+      list = list.filter((p) => (p.folder || "") === activeFolder);
+    }
+    if (photoFilter === "SELECTED") return list.filter((p) => effectiveSelectedFiles.includes(p.name));
+    if (photoFilter === "REMOVAL") return list.filter((p) => removalMap[p.name] !== undefined);
+    if (photoFilter === "RETOUCH") return list.filter((p) => retouchMap[p.name] !== undefined);
+    return list;
+  }, [photos, hasSubfolders, activeFolder, photoFilter, effectiveSelectedFiles, removalMap, retouchMap]);
 
   const visiblePhotos = useMemo(
     () => filteredPhotos.slice(0, visibleCount),
@@ -919,6 +942,42 @@ export default function ClientTrack() {
               </div>
             </div>
 
+            {/* Pilihan Subfolder (Muncul otomatis jika ada subfolder Original/JPG/JPEG) */}
+            {hasSubfolders && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold text-neutral-500 flex items-center gap-1.5">
+                  <Folder className="w-3.5 h-3.5" /> Pilih Folder Foto:
+                </p>
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => { setActiveFolder("ALL"); setVisibleCount(PAGE_SIZE); }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 border transition shrink-0 ${
+                      activeFolder === "ALL"
+                        ? "bg-yellow-400 text-neutral-950 border-yellow-400"
+                        : "bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400"
+                    }`}
+                  >
+                    <Folder className="w-3.5 h-3.5" /> Semua Folder ({photos.length})
+                  </button>
+                  {folderList.map((fld) => (
+                    <button
+                      key={fld.key || "__root__"}
+                      type="button"
+                      onClick={() => { setActiveFolder(fld.key); setVisibleCount(PAGE_SIZE); }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 border transition shrink-0 ${
+                        activeFolder === fld.key
+                          ? "bg-yellow-400 text-neutral-950 border-yellow-400"
+                          : "bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400"
+                      }`}
+                    >
+                      <Folder className="w-3.5 h-3.5" /> {fld.label} ({fld.count})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                 {[
@@ -1022,9 +1081,14 @@ export default function ClientTrack() {
                           {picked && <Check className="w-4 h-4 stroke-[3]" />}
                         </button>
                       )}
-                      <div className="absolute bottom-0 inset-x-0 bg-black/75 text-white px-2 py-1.5 flex items-center justify-between text-[10px] sm:text-[11px]">
-                        <span className="truncate">{p.name}</span>
-                        {picked && <CheckCircle2 className="w-3.5 h-3.5 text-yellow-400 shrink-0 ml-1" />}
+                      <div className="absolute bottom-0 inset-x-0 bg-black/75 text-white px-2 py-1.5 flex items-center justify-between gap-1 text-[10px] sm:text-[11px]">
+                        <div className="min-w-0">
+                          {p.folder && (
+                            <span className="block text-[9px] text-yellow-300 font-bold truncate">{p.folder}</span>
+                          )}
+                          <span className="block truncate">{p.name}</span>
+                        </div>
+                        {picked && <CheckCircle2 className="w-3.5 h-3.5 text-yellow-400 shrink-0" />}
                       </div>
                     </div>
                   );
@@ -1144,6 +1208,7 @@ export default function ClientTrack() {
               <p className="text-xs font-bold truncate">{activeLightboxPhoto.name}</p>
               <p className="text-[11px] text-neutral-400">
                 Foto {activeLightboxIdx + 1} dari {filteredPhotos.length}
+                {activeLightboxPhoto.folder ? ` • Folder: ${activeLightboxPhoto.folder}` : ""}
               </p>
             </div>
             <button

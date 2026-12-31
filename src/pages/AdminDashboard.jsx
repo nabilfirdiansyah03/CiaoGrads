@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   LogOut, Search, RefreshCw, Copy, MessageCircle, Wallet,
   Settings, ClipboardList, ExternalLink, Loader2, X, Plus, Check,
-  AlertTriangle, CheckCircle2, ArrowRight, Clock
+  AlertTriangle, CheckCircle2, ArrowRight, Clock, Folder
 } from "lucide-react";
 import { supabase, formatRupiah, buildWaLink } from "../lib/supabase";
 
@@ -287,6 +287,37 @@ export default function AdminDashboard() {
 
     return list;
   }, [bookings, search, queueTab]);
+
+  // Helper mapping subfolder foto untuk modal detail
+  const photoFolderMap = useMemo(() => {
+    const map = {};
+    (selectedBooking?.photos || []).forEach((p) => {
+      if (p?.name) map[p.name] = p.folder || "";
+    });
+    return map;
+  }, [selectedBooking]);
+
+  const syncedFolderSummary = useMemo(() => {
+    const counts = new Map();
+    (selectedBooking?.photos || []).forEach((p) => {
+      const key = p?.folder || "";
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    const entries = Array.from(counts.entries());
+    const hasSub = entries.some(([k]) => Boolean(k));
+    if (!hasSub) return [];
+    return entries.map(([k, count]) => ({ label: k || "Folder Utama", count }));
+  }, [selectedBooking]);
+
+  const groupedSelectedTone = useMemo(() => {
+    const groups = new Map();
+    (selectedBooking?.selected_photos || []).forEach((name) => {
+      const fld = photoFolderMap[name] || "Folder Utama";
+      if (!groups.has(fld)) groups.set(fld, []);
+      groups.get(fld).push(name);
+    });
+    return Array.from(groups.entries());
+  }, [selectedBooking, photoFolderMap]);
 
   if (!session) {
     return (
@@ -828,7 +859,7 @@ export default function AdminDashboard() {
               </select>
             </div>
 
-            {/* Sync Foto & Daftar Pilihan Lengkap */}
+            {/* Sync Foto & Daftar Pilihan Lengkap (Support Subfolder Original/JPG/JPEG) */}
             <div className="bg-neutral-50 p-3.5 rounded-xl border space-y-3">
               <div className="flex flex-wrap gap-2">
                 <button onClick={() => handleSyncPhotos(selectedBooking.id)} disabled={syncingId === selectedBooking.id}
@@ -846,29 +877,65 @@ export default function AdminDashboard() {
                 </a>
               </div>
 
-              {(selectedBooking.selected_photos || []).length > 0 && (
-                <div className="pt-2 border-t space-y-1.5">
-                  <p className="text-xs font-bold">Foto Tone Edit ({selectedBooking.selected_photos.length} file):</p>
-                  <p className="text-[11px] bg-white p-2 rounded border max-h-20 overflow-y-auto font-mono">
-                    {selectedBooking.selected_photos.join(", ")}
-                  </p>
-                  <button onClick={() => handleCopyLightroom(selectedBooking.selected_photos, "Tone Edit")}
-                    className="px-3 py-1.5 rounded-lg bg-yellow-400 text-neutral-950 text-xs font-extrabold inline-flex items-center gap-1.5">
-                    <Copy className="w-3.5 h-3.5" /> Copy Filter Lightroom (Tone)
-                  </button>
+              {/* Ringkasan Subfolder yang Tersync */}
+              {syncedFolderSummary.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-neutral-500 font-semibold">Folder tersync:</span>
+                  {syncedFolderSummary.map((f) => (
+                    <span key={f.label} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-neutral-200 text-neutral-800 font-bold">
+                      <Folder className="w-3 h-3 text-yellow-600" /> {f.label} ({f.count})
+                    </span>
+                  ))}
                 </div>
               )}
 
+              {/* Foto Tone Edit (Dikelompokkan per Subfolder) */}
+              {(selectedBooking.selected_photos || []).length > 0 && (
+                <div className="pt-2 border-t space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold">Foto Tone Edit ({selectedBooking.selected_photos.length} file):</p>
+                    {groupedSelectedTone.length > 1 && (
+                      <button onClick={() => handleCopyLightroom(selectedBooking.selected_photos, "Semua Tone Edit")}
+                        className="px-2.5 py-1 rounded-lg bg-neutral-950 text-yellow-400 text-[11px] font-bold inline-flex items-center gap-1">
+                        <Copy className="w-3 h-3" /> Copy Semua
+                      </button>
+                    )}
+                  </div>
+                  {groupedSelectedTone.map(([folderLabel, files]) => (
+                    <div key={folderLabel} className="bg-white p-2.5 rounded-lg border space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-neutral-800 inline-flex items-center gap-1">
+                          <Folder className="w-3.5 h-3.5 text-yellow-600" /> {folderLabel} ({files.length} foto)
+                        </span>
+                        <button onClick={() => handleCopyLightroom(files, `Tone (${folderLabel})`)}
+                          className="px-2.5 py-1 rounded-lg bg-yellow-400 text-neutral-950 text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0">
+                          <Copy className="w-3 h-3" /> Copy Lightroom
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-neutral-700 max-h-20 overflow-y-auto font-mono">
+                        {files.join(", ")}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Object Removal + Info Subfolder */}
               {(selectedBooking.removal_photos || []).length > 0 && (
                 <div className="pt-2 border-t space-y-1.5">
                   <p className="text-xs font-bold text-blue-800">Object Removal ({selectedBooking.removal_photos.length} file):</p>
                   <div className="bg-white p-2 rounded border max-h-28 overflow-y-auto space-y-1 text-[11px]">
-                    {selectedBooking.removal_photos.map((r, i) => (
-                      <p key={i} className="font-mono">
-                        <b>{typeof r === "string" ? r : r.name}</b>
-                        {r?.note ? ` — "${r.note}"` : ""}
-                      </p>
-                    ))}
+                    {selectedBooking.removal_photos.map((r, i) => {
+                      const name = typeof r === "string" ? r : r.name;
+                      const fld = photoFolderMap[name];
+                      return (
+                        <p key={i} className="font-mono">
+                          <b>{name}</b>
+                          {fld && <span className="ml-1.5 px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-700 font-sans text-[10px] font-bold">[{fld}]</span>}
+                          {r?.note ? ` — "${r.note}"` : ""}
+                        </p>
+                      );
+                    })}
                   </div>
                   <button onClick={() => handleCopyLightroom(selectedBooking.removal_photos, "Object Removal")}
                     className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5">
@@ -877,16 +944,22 @@ export default function AdminDashboard() {
                 </div>
               )}
 
+              {/* Detail Retouch + Info Subfolder */}
               {(selectedBooking.retouch_photos || []).length > 0 && (
                 <div className="pt-2 border-t space-y-1.5">
                   <p className="text-xs font-bold text-purple-800">Detail Retouch ({selectedBooking.retouch_photos.length} file):</p>
                   <div className="bg-white p-2 rounded border max-h-28 overflow-y-auto space-y-1 text-[11px]">
-                    {selectedBooking.retouch_photos.map((r, i) => (
-                      <p key={i} className="font-mono">
-                        <b>{typeof r === "string" ? r : r.name}</b>
-                        {r?.note ? ` — "${r.note}"` : ""}
-                      </p>
-                    ))}
+                    {selectedBooking.retouch_photos.map((r, i) => {
+                      const name = typeof r === "string" ? r : r.name;
+                      const fld = photoFolderMap[name];
+                      return (
+                        <p key={i} className="font-mono">
+                          <b>{name}</b>
+                          {fld && <span className="ml-1.5 px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-700 font-sans text-[10px] font-bold">[{fld}]</span>}
+                          {r?.note ? ` — "${r.note}"` : ""}
+                        </p>
+                      );
+                    })}
                   </div>
                   <button onClick={() => handleCopyLightroom(selectedBooking.retouch_photos, "Detail Retouch")}
                     className="px-3 py-1.5 rounded-lg bg-purple-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5">
