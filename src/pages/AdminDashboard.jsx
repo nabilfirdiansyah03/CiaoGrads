@@ -121,6 +121,9 @@ export default function AdminDashboard() {
     const patch = { booking_status };
     const nowIso = new Date().toISOString();
 
+    if (booking_status === "PHOTO_READY") {
+      patch.photo_ready_at = nowIso;
+    }
     if (booking_status === "PHOTO_SELECTED" && !current?.photo_selected_at) {
       patch.photo_selected_at = nowIso;
     }
@@ -857,6 +860,11 @@ export default function AdminDashboard() {
                 className="w-full mt-1 px-3 py-2 rounded-xl border text-sm font-bold">
                 {STATUS_LIST.map((st) => <option key={st} value={st}>{st}</option>)}
               </select>
+              {selectedBooking.booking_status === "PHOTO_READY" && selectedBooking.photo_ready_at && (
+                <p className="text-[11px] text-amber-700 mt-1">
+                  Foto siap dipilih sejak: <b>{formatDateTimeID(selectedBooking.photo_ready_at)}</b> (otomatis selesai setelah H+7 jika belum dipilih).
+                </p>
+              )}
             </div>
 
             {/* Sync Foto & Daftar Pilihan Lengkap (Support Subfolder Original/JPG/JPEG) */}

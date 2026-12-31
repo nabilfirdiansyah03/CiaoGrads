@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
 import {
@@ -67,6 +67,11 @@ export default function ClientTrack() {
   const [addonModal, setAddonModal] = useState(false);
   const [confirmPhotoModal, setConfirmPhotoModal] = useState(false);
   const [lightboxPhotoName, setLightboxPhotoName] = useState(null);
+
+  // State & Ref untuk Swipe/Slide Lightbox (Mobile Touch & Desktop Mouse Drag)
+  const dragStartXRef = useRef(null);
+  const isDraggingRef = useRef(false);
+  const [dragOffsetX, setDragOffsetX] = useState(0);
 
   // Form Reschedule, Upgrade, Cancel/Refund & Additional Services
   const [resForm, setResForm] = useState({
@@ -257,6 +262,60 @@ export default function ClientTrack() {
   }, [filteredPhotos, lightboxPhotoName]);
 
   const activeLightboxPhoto = activeLightboxIdx >= 0 ? filteredPhotos[activeLightboxIdx] : null;
+
+  const goPrevPhoto = () => {
+    if (activeLightboxIdx > 0) {
+      setLightboxPhotoName(filteredPhotos[activeLightboxIdx - 1].name);
+    }
+  };
+
+  const goNextPhoto = () => {
+    if (activeLightboxIdx >= 0 && activeLightboxIdx < filteredPhotos.length - 1) {
+      setLightboxPhotoName(filteredPhotos[activeLightboxIdx + 1].name);
+    }
+  };
+
+  const handleSwipeStart = (clientX) => {
+    dragStartXRef.current = clientX;
+    isDraggingRef.current = true;
+  };
+
+  const handleSwipeMove = (clientX) => {
+    if (!isDraggingRef.current || dragStartXRef.current === null) return;
+    setDragOffsetX(clientX - dragStartXRef.current);
+  };
+
+  const handleSwipeEnd = () => {
+    if (!isDraggingRef.current) return;
+    const threshold = 50;
+    if (dragOffsetX <= -threshold) {
+      goNextPhoto();
+    } else if (dragOffsetX >= threshold) {
+      goPrevPhoto();
+    }
+    isDraggingRef.current = false;
+    dragStartXRef.current = null;
+    setDragOffsetX(0);
+  };
+
+  // Navigasi keyboard Left / Right / Escape di Desktop saat Lightbox terbuka
+  useEffect(() => {
+    if (!activeLightboxPhoto) return;
+    const onKeyDown = (e) => {
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        goPrevPhoto();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        goNextPhoto();
+      } else if (e.key === "Escape") {
+        setLightboxPhotoName(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeLightboxPhoto, activeLightboxIdx, filteredPhotos]);
 
   if (loading) {
     return (
@@ -897,7 +956,7 @@ export default function ClientTrack() {
                   <ImageIcon className="w-5 h-5" /> Pilih Foto untuk Diedit
                 </h2>
                 <p className="text-xs text-neutral-500 mt-0.5 leading-relaxed">
-                  Klik foto untuk <b>zoom fullscreen &amp; tandai Object Removal / Detail Retouch</b>.
+                  Klik foto untuk <b>zoom fullscreen &amp; geser kiri/kanan</b>. Batas waktu pemilihan foto <b>7 hari</b> setelah foto siap dipilih.
                 </p>
               </div>
               <button
@@ -1046,7 +1105,6 @@ export default function ClientTrack() {
                         draggable={false}
                         className="w-full aspect-[4/5] object-cover pointer-events-none"
                       />
-                    
                       <div className="absolute top-2 left-2 flex flex-col gap-1 pointer-events-none">
                         <span className="w-6 h-6 rounded-full bg-black/55 text-white flex items-center justify-center">
                           <ZoomIn className="w-3 h-3" />
@@ -1195,7 +1253,7 @@ export default function ClientTrack() {
         </div>
       )}
 
-      {/* Fullscreen Lightbox Zoom (Tanpa Tombol Arrow, Hanya Tombol X) */}
+      {/* Fullscreen Lightbox Zoom (Swipe/Slide Kiri-Kanan Mobile & Desktop + Keyboard Arrow) */}
       {activeLightboxPhoto && (
         <div
           className="fixed inset-0 bg-black/95 z-50 flex flex-col justify-between select-none"
@@ -1207,6 +1265,7 @@ export default function ClientTrack() {
               <p className="text-[11px] text-neutral-400">
                 Foto {activeLightboxIdx + 1} dari {filteredPhotos.length}
                 {activeLightboxPhoto.folder ? ` • Folder: ${activeLightboxPhoto.folder}` : ""}
+                {" • Geser kiri/kanan"}
               </p>
             </div>
             <button
@@ -1219,15 +1278,29 @@ export default function ClientTrack() {
             </button>
           </div>
 
-          <div className="relative flex-1 flex items-center justify-center px-3 overflow-hidden min-h-0">
-            <div className="relative max-w-full max-h-full flex items-center justify-center py-2">
+          <div
+            className="relative flex-1 flex items-center justify-center px-3 overflow-hidden min-h-0 cursor-grab active:cursor-grabbing touch-pan-y"
+            onTouchStart={(e) => handleSwipeStart(e.touches[0].clientX)}
+            onTouchMove={(e) => handleSwipeMove(e.touches[0].clientX)}
+            onTouchEnd={handleSwipeEnd}
+            onMouseDown={(e) => handleSwipeStart(e.clientX)}
+            onMouseMove={(e) => handleSwipeMove(e.clientX)}
+            onMouseUp={handleSwipeEnd}
+            onMouseLeave={handleSwipeEnd}
+          >
+            <div
+              className="relative max-w-full max-h-full flex items-center justify-center py-2"
+              style={{
+                transform: `translateX(${dragOffsetX}px)`,
+                transition: isDraggingRef.current ? "none" : "transform 200ms ease-out"
+              }}
+            >
               <img
                 src={`https://drive.google.com/thumbnail?id=${activeLightboxPhoto.id}&sz=w1600`}
                 alt={activeLightboxPhoto.name}
                 draggable={false}
                 className="max-w-full max-h-[58vh] sm:max-h-[66vh] object-contain rounded-lg pointer-events-none"
               />
-             
             </div>
           </div>
 
