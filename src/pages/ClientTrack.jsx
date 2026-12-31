@@ -1046,9 +1046,7 @@ export default function ClientTrack() {
                         draggable={false}
                         className="w-full aspect-[4/5] object-cover pointer-events-none"
                       />
-                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                        <span className="text-white/25 font-extrabold text-xs sm:text-sm -rotate-12 tracking-widest">CIAOGRADS</span>
-                      </div>
+                    
                       <div className="absolute top-2 left-2 flex flex-col gap-1 pointer-events-none">
                         <span className="w-6 h-6 rounded-full bg-black/55 text-white flex items-center justify-center">
                           <ZoomIn className="w-3 h-3" />
@@ -1229,11 +1227,7 @@ export default function ClientTrack() {
                 draggable={false}
                 className="max-w-full max-h-[58vh] sm:max-h-[66vh] object-contain rounded-lg pointer-events-none"
               />
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <span className="text-white/20 font-extrabold text-xl sm:text-3xl -rotate-12 tracking-widest">
-                  CIAOGRADS
-                </span>
-              </div>
+             
             </div>
           </div>
 
